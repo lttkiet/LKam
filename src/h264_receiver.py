@@ -13,24 +13,11 @@ try:
 except ImportError:  # pragma: no cover
     av = None
 
+from .h264_stream import H264Stream
 from .pipeline import FramePipeline
 
 H264_IDLE_TIMEOUT = 5.0
 MAX_CONTROL_LINE_BYTES = 64 * 1024
-
-
-def _decode_error_types() -> tuple[type[BaseException], ...]:
-    if av is None:
-        return (Exception,)
-    candidates = [getattr(av, "FFmpegError", None), getattr(av, "AVError", None)]
-    error_module = getattr(av, "error", None)
-    if error_module is not None:
-        candidates.append(getattr(error_module, "FFmpegError", None))
-    types = tuple(dict.fromkeys(c for c in candidates if isinstance(c, type)))
-    return types or (Exception,)
-
-
-_AV_DECODE_ERRORS = _decode_error_types()
 
 
 class H264Receiver:
@@ -225,6 +212,18 @@ class H264Receiver:
         self.active_transport = transport
         self.active_peer = peer
 
+    def _add_bytes(self, nbytes: int) -> None:
+        with self._state_lock:
+            self.total_bytes += nbytes
+
+    def _set_kbps(self, kbps: float) -> None:
+        with self._state_lock:
+            self.rx_kbps = kbps
+
+    def _set_decode_ms(self, ms: float) -> None:
+        with self._state_lock:
+            self.decode_ms = ms
+
     def _broadcast_control_line(self, line: bytes) -> None:
         with self._ctrl_lock:
             dead: list[socket.socket] = []
@@ -356,78 +355,38 @@ class H264Receiver:
             )
 
     def _handle_h264_socket(self, conn: socket.socket, is_tcp: bool) -> None:
-        transport = "TCP" if is_tcp else "Bluetooth"
-        try:
-            peer_raw = conn.getpeername()
-            peer = (
-                str(peer_raw[0])
-                if isinstance(peer_raw, tuple) and peer_raw
-                else str(peer_raw)
-            )
-        except OSError:
-            peer = ""
-        with self._state_lock:
-            self._active_connections[conn] = (transport, peer)
-            self._sync_active_stats_locked()
-        try:
-            if is_tcp:
-                conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-                try:
-                    conn.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
-                except OSError:
-                    pass
-            conn.settimeout(min(2.0, H264_IDLE_TIMEOUT))
-            codec = av.CodecContext.create("h264", "r")
-            codec.thread_type = "AUTO"
-            win_bytes = 0
-            win_start = time.monotonic()
-            last_data = time.monotonic()
+        """Decode one H.264 connection via :class:`H264Stream`.
 
-            while not self._stop_event.is_set():
-                try:
-                    data = conn.recv(65536)
-                except socket.timeout:
-                    if time.monotonic() - last_data > H264_IDLE_TIMEOUT:
-                        break
-                    continue
-                if not data:
-                    break
-                last_data = time.monotonic()
-                nbytes = len(data)
-                with self._state_lock:
-                    self.total_bytes += nbytes
-                win_bytes += nbytes
-                now = time.monotonic()
-                elapsed = now - win_start
-                if elapsed >= 1.0:
-                    with self._state_lock:
-                        self.rx_kbps = round((win_bytes * 8.0) / (elapsed * 1000.0), 1)
-                    win_bytes = 0
-                    win_start = now
+        The receiver owns all shared state; the stream only reports back through
+        callbacks, so there are no circular imports.
+        """
 
-                for packet in codec.parse(data):
-                    t0 = time.monotonic()
-                    try:
-                        frames = codec.decode(packet)
-                    except _AV_DECODE_ERRORS:
-                        continue
-                    for frame in frames:
-                        bgr = frame.to_ndarray(format="bgr24")
-                        preview_jpeg = self.pipeline.process_bgr(
-                            bgr, encode_preview=self.on_preview_jpeg is not None
-                        )
-                        with self._state_lock:
-                            self.decode_ms = round((time.monotonic() - t0) * 1000.0, 1)
-                        if self.on_preview_jpeg is not None and preview_jpeg:
-                            self.on_preview_jpeg(preview_jpeg)
+        def on_register(c: socket.socket, transport: str, peer: str) -> None:
+            with self._state_lock:
+                self._active_connections[c] = (transport, peer)
+                self._sync_active_stats_locked()
+
+        def on_unregister(c: socket.socket) -> None:
+            with self._state_lock:
+                self._active_connections.pop(c, None)
+                self._client_socks.discard(c)
+                self._sync_active_stats_locked()
+
+        stream = H264Stream(
+            conn,
+            is_tcp,
+            self.pipeline,
+            self._stop_event,
+            idle_timeout=H264_IDLE_TIMEOUT,
+            av_module=av,
+            on_preview_jpeg=self.on_preview_jpeg,
+            on_register=on_register,
+            on_unregister=on_unregister,
+            on_add_bytes=self._add_bytes,
+            on_set_kbps=self._set_kbps,
+            on_set_decode_ms=self._set_decode_ms,
+        )
+        try:
+            stream.run()
         except OSError:
             pass
-        finally:
-            with self._state_lock:
-                self._active_connections.pop(conn, None)
-                self._client_socks.discard(conn)
-                self._sync_active_stats_locked()
-            try:
-                conn.close()
-            except OSError:
-                pass

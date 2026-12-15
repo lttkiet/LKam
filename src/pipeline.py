@@ -9,9 +9,11 @@ from collections import deque
 from pathlib import Path
 from typing import Any, Callable
 
+from . import transforms
 from .config import AppConfig, StreamSettings
 from .face_detector import ScrfdFaceDetector
 from .focus import SoftwareFocusController
+from .sinks import Mp4Recorder
 
 try:
     import cv2  # type: ignore
@@ -359,182 +361,15 @@ class FramePipeline:
         self.vcam_active = False
 
     def _apply_transforms(self, frame_bgr: Any) -> Any:
-        rot = self.settings.rotation
-        if rot == 90:
-            frame_bgr = cv2.rotate(frame_bgr, cv2.ROTATE_90_CLOCKWISE)
-        elif rot == 180:
-            frame_bgr = cv2.rotate(frame_bgr, cv2.ROTATE_180)
-        elif rot == 270:
-            frame_bgr = cv2.rotate(frame_bgr, cv2.ROTATE_90_COUNTERCLOCKWISE)
-
-        if self.settings.flip_h and self.settings.flip_v:
-            frame_bgr = cv2.flip(frame_bgr, -1)
-        elif self.settings.flip_h:
-            frame_bgr = cv2.flip(frame_bgr, 1)
-        elif self.settings.flip_v:
-            frame_bgr = cv2.flip(frame_bgr, 0)
-
-        if self.settings.zoom > 1.01:
-            zh, zw = frame_bgr.shape[:2]
-            crop_w = max(2, int(round(zw / self.settings.zoom)))
-            crop_h = max(2, int(round(zh / self.settings.zoom)))
-            x1 = max(
-                0, min(zw - crop_w, int(round((zw - crop_w) * self.settings.zoom_x)))
-            )
-            y1 = max(
-                0, min(zh - crop_h, int(round((zh - crop_h) * self.settings.zoom_y)))
-            )
-            frame_bgr = frame_bgr[y1 : y1 + crop_h, x1 : x1 + crop_w]
-
+        # Geometric transforms (rotation, flip, zoom/pan) come first, then
+        # software auto-exposure / white-balance / focus (pipeline-owned state),
+        # then color/sharpening/output framing + face-box remapping (pure).
+        frame_bgr = transforms.apply_geometry(frame_bgr, self.settings)
         frame_bgr = self._apply_software_auto(frame_bgr)
-
-        if self.settings.brightness != 0 or abs(self.settings.contrast - 1.0) > 0.01:
-            frame_bgr = cv2.convertScaleAbs(
-                frame_bgr, alpha=self.settings.contrast, beta=self.settings.brightness
-            )
-
-        if self.settings.grayscale:
-            gray = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2GRAY)
-            frame_bgr = cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
-        elif abs(self.settings.saturation - 1.0) > 0.01:
-            hsv = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2HSV).astype(np.float32)
-            hsv[:, :, 1] = np.clip(hsv[:, :, 1] * self.settings.saturation, 0, 255)
-            frame_bgr = cv2.cvtColor(hsv.astype(np.uint8), cv2.COLOR_HSV2BGR)
-
-        if self.settings.sharpness > 0.01:
-            blurred = cv2.GaussianBlur(frame_bgr, (0, 0), sigmaX=1.5)
-            frame_bgr = cv2.addWeighted(
-                frame_bgr,
-                1.0 + self.settings.sharpness,
-                blurred,
-                -self.settings.sharpness,
-                0,
-            )
-
-        h, w = frame_bgr.shape[:2]
-        target_w, target_h = self.settings.width, self.settings.height
-        framing = self.settings.framing
-        if (w, h) != (target_w, target_h):
-            if framing == "stretch":
-                out = cv2.resize(
-                    frame_bgr,
-                    (target_w, target_h),
-                    interpolation=cv2.INTER_LINEAR,
-                )
-                self.latest_face_box = self._map_box_to_output(
-                    self._work_face_box, w, h, target_w, target_h, framing
-                )
-                return out
-            if framing.startswith("fill"):
-                scale = max(target_w / w, target_h / h)
-                new_w = max(target_w, int(round(w * scale)))
-                new_h = max(target_h, int(round(h * scale)))
-                resized = cv2.resize(
-                    frame_bgr, (new_w, new_h), interpolation=cv2.INTER_LINEAR
-                )
-                if framing == "fill-left":
-                    x_off = 0
-                    y_off = max(0, (new_h - target_h) // 2)
-                elif framing == "fill-right":
-                    x_off = max(0, new_w - target_w)
-                    y_off = max(0, (new_h - target_h) // 2)
-                elif framing == "fill-top":
-                    x_off = max(0, (new_w - target_w) // 2)
-                    y_off = 0
-                elif framing == "fill-bottom":
-                    x_off = max(0, (new_w - target_w) // 2)
-                    y_off = max(0, new_h - target_h)
-                else:
-                    x_off = max(0, (new_w - target_w) // 2)
-                    y_off = max(0, (new_h - target_h) // 2)
-                out = resized[y_off : y_off + target_h, x_off : x_off + target_w]
-                self.latest_face_box = self._map_box_to_output(
-                    self._work_face_box, w, h, target_w, target_h, framing
-                )
-                return out
-            scale = min(target_w / w, target_h / h)
-            new_w = max(1, int(round(w * scale)))
-            new_h = max(1, int(round(h * scale)))
-            resized = cv2.resize(
-                frame_bgr, (new_w, new_h), interpolation=cv2.INTER_LINEAR
-            )
-            if (new_w, new_h) == (target_w, target_h):
-                self.latest_face_box = self._map_box_to_output(
-                    self._work_face_box, w, h, target_w, target_h, framing
-                )
-                return resized
-            canvas = np.zeros((target_h, target_w, 3), dtype=np.uint8)
-            x_off = (target_w - new_w) // 2
-            y_off = (target_h - new_h) // 2
-            canvas[y_off : y_off + new_h, x_off : x_off + new_w] = resized
-            self.latest_face_box = self._map_box_to_output(
-                self._work_face_box, w, h, target_w, target_h, framing
-            )
-            return canvas
-        self.latest_face_box = self._work_face_box
+        frame_bgr, self.latest_face_box = transforms.apply_adjustments(
+            frame_bgr, self.settings, self._work_face_box
+        )
         return frame_bgr
-
-    @staticmethod
-    def _map_box_to_output(
-        box: tuple[float, float, float, float] | None,
-        src_w: int,
-        src_h: int,
-        target_w: int,
-        target_h: int,
-        framing: str,
-    ) -> tuple[float, float, float, float] | None:
-        if box is None or src_w <= 0 or src_h <= 0:
-            return None
-        norm_x, norm_y, norm_w, norm_h = box
-        x0 = norm_x * src_w
-        y0 = norm_y * src_h
-        x1 = (norm_x + norm_w) * src_w
-        y1 = (norm_y + norm_h) * src_h
-        if framing == "stretch":
-            out_x0 = x0 * target_w / src_w
-            out_y0 = y0 * target_h / src_h
-            out_x1 = x1 * target_w / src_w
-            out_y1 = y1 * target_h / src_h
-        elif framing.startswith("fill"):
-            scale = max(target_w / src_w, target_h / src_h)
-            new_w = max(target_w, int(round(src_w * scale)))
-            new_h = max(target_h, int(round(src_h * scale)))
-            if framing == "fill-left":
-                x_off = 0
-                y_off = max(0, (new_h - target_h) // 2)
-            elif framing == "fill-right":
-                x_off = max(0, new_w - target_w)
-                y_off = max(0, (new_h - target_h) // 2)
-            elif framing == "fill-top":
-                x_off = max(0, (new_w - target_w) // 2)
-                y_off = 0
-            elif framing == "fill-bottom":
-                x_off = max(0, (new_w - target_w) // 2)
-                y_off = max(0, new_h - target_h)
-            else:
-                x_off = max(0, (new_w - target_w) // 2)
-                y_off = max(0, (new_h - target_h) // 2)
-            out_x0 = x0 * scale - x_off
-            out_y0 = y0 * scale - y_off
-            out_x1 = x1 * scale - x_off
-            out_y1 = y1 * scale - y_off
-        else:
-            scale = min(target_w / src_w, target_h / src_h)
-            new_w = max(1, int(round(src_w * scale)))
-            new_h = max(1, int(round(src_h * scale)))
-            x_off = (target_w - new_w) // 2
-            y_off = (target_h - new_h) // 2
-            out_x0 = x0 * scale + x_off
-            out_y0 = y0 * scale + y_off
-            out_x1 = x1 * scale + x_off
-            out_y1 = y1 * scale + y_off
-        out_x0 = max(0.0, min(float(target_w), out_x0)) / target_w
-        out_y0 = max(0.0, min(float(target_h), out_y0)) / target_h
-        out_x1 = max(0.0, min(float(target_w), out_x1)) / target_w
-        out_y1 = max(0.0, min(float(target_h), out_y1)) / target_h
-        if out_x1 <= out_x0 or out_y1 <= out_y0:
-            return None
-        return (out_x0, out_y0, out_x1 - out_x0, out_y1 - out_y0)
 
     def _draw_preview_face_box(self, frame_bgr: Any) -> Any:
         box = self.latest_face_box
@@ -683,10 +518,7 @@ class FramePipeline:
             self.on_rgb_frame(frame_rgb.tobytes(), w, h)
 
         if self.is_recording and self._recorder is not None:
-            rec_frame = frame_bgr
-            if self._recorder_size and (w, h) != self._recorder_size:
-                rec_frame = cv2.resize(frame_bgr, self._recorder_size)
-            self._recorder.write(rec_frame)
+            self._recorder.write(frame_bgr, (w, h))
 
         with self._lock:
             self.latest_frame_bgr = frame_bgr
@@ -794,21 +626,18 @@ class FramePipeline:
             with self._lock:
                 if self.is_recording and self.recording_path is not None:
                     return self.recording_path
-            self.config.output_dir.mkdir(parents=True, exist_ok=True)
-            stamp = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
-            path = self.config.output_dir / f"recording_{stamp}.mp4"
-            fourcc = cv2.VideoWriter_fourcc(*"mp4v")
-            size = (self.settings.width, self.settings.height)
-            writer = cv2.VideoWriter(str(path), fourcc, float(self.settings.fps), size)
-            if not writer.isOpened():
-                raise RuntimeError(f"Failed to open video writer for {path}")
-            with self._lock:
-                self._recorder = writer
-                self._recorder_size = size
-                self.is_recording = True
-                self.recording_path = path
-                self.recording_started_at = time.monotonic()
-            return path
+        size = (self.settings.width, self.settings.height)
+        if self._recorder is None:
+            self._recorder = Mp4Recorder()
+        path = self._recorder.start(
+            self.config.output_dir, size[0], size[1], self.settings.fps
+        )
+        with self._lock:
+            self._recorder_size = size
+            self.is_recording = self._recorder.is_recording
+            self.recording_path = self._recorder.recording_path
+            self.recording_started_at = self._recorder.recording_started_at
+        return path
 
     def stop_recording(self) -> Path | None:
         """Stop an active recording and finalize the MP4 file."""
@@ -816,18 +645,16 @@ class FramePipeline:
             with self._lock:
                 if not self.is_recording:
                     return None
-            if self._recorder is not None:
-                try:
-                    self._recorder.release()
-                except Exception:
-                    pass
-            with self._lock:
-                finished_path = self.recording_path
-                self._recorder = None
-                self._recorder_size = None
-                self.is_recording = False
-                self.recording_started_at = None
-            return finished_path
+        finished_path = None
+        if self._recorder is not None:
+            finished_path = self._recorder.stop()
+        with self._lock:
+            self._recorder = None
+            self._recorder_size = None
+            self.is_recording = False
+            self.recording_path = None
+            self.recording_started_at = None
+        return finished_path
 
     def get_status(self) -> dict:
         """Return a JSON-serializable snapshot of pipeline status."""
