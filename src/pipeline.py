@@ -18,9 +18,10 @@ except ImportError:  # pragma: no cover - handled gracefully at runtime
     np = None
 
 try:
-    import pyvirtualcam  # type: ignore
+    from .virtual_camera import VirtualCamera, VirtualCameraError
 except ImportError:  # pragma: no cover - handled gracefully at runtime
-    pyvirtualcam = None
+    VirtualCamera = None  # type: ignore
+    VirtualCameraError = RuntimeError  # type: ignore
 
 
 class FramePipeline:
@@ -62,9 +63,9 @@ class FramePipeline:
             self._close_vcam()
             self._vcam_failed_spec = None
             return
-        if pyvirtualcam is None:
+        if VirtualCamera is None:
             self.vcam_active = False
-            self.vcam_error = "pyvirtualcam is not installed"
+            self.vcam_error = "virtual camera backend is unavailable"
             return
 
         target_spec = (width, height, fps)
@@ -81,13 +82,12 @@ class FramePipeline:
             "width": width,
             "height": height,
             "fps": fps,
-            "fmt": pyvirtualcam.PixelFormat.RGB,
         }
         if self.config.vcam_device:
             kwargs["device"] = self.config.vcam_device
 
         try:
-            self._vcam = pyvirtualcam.Camera(**kwargs)
+            self._vcam = VirtualCamera(**kwargs)
             self._vcam_size = target_spec
             self._vcam_failed_spec = None
             self._vcam_retry_at = 0.0
@@ -204,15 +204,25 @@ class FramePipeline:
         if h <= 0 or w <= 0:
             return frame_bgr
         font = cv2.FONT_HERSHEY_SIMPLEX
+        margin = max(10, int(round(min(w, h) * 0.025)))
         scale = max(0.4, min(1.6, w / 1000.0))
         thickness = max(1, int(round(scale * 2)))
         (text_w, text_h), baseline = cv2.getTextSize(text, font, scale, thickness)
-        margin = max(8, int(round(min(w, h) * 0.02)))
+        padding = margin + thickness + 2
+        max_w = max(1, w - 2 * padding)
+        max_h = max(1, h - 2 * padding)
+        while scale > 0.25 and (text_w > max_w or text_h + baseline > max_h):
+            scale *= 0.9
+            thickness = max(1, int(round(scale * 2)))
+            (text_w, text_h), baseline = cv2.getTextSize(text, font, scale, thickness)
+            padding = margin + thickness + 2
+            max_w = max(1, w - 2 * padding)
+            max_h = max(1, h - 2 * padding)
         pos = self.settings.overlay_position
-        x = margin if pos.endswith("left") else w - margin - text_w
-        y = margin + text_h if pos.startswith("top") else h - margin - baseline
-        x = max(0, min(w - 1, x))
-        y = max(text_h, min(h - 1, y))
+        x = padding if pos.endswith("left") else w - padding - text_w
+        y = padding + text_h if pos.startswith("top") else h - padding - baseline
+        x = max(padding, min(w - padding - text_w, x))
+        y = max(padding + text_h, min(h - padding - baseline, y))
         cv2.putText(
             frame_bgr, text, (x, y), font, scale, (0, 0, 0), thickness + 2, cv2.LINE_AA
         )
@@ -254,8 +264,7 @@ class FramePipeline:
         self._ensure_vcam(w, h, self.settings.fps)
         if self._vcam is not None:
             try:
-                frame_rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
-                self._vcam.send(frame_rgb)
+                self._vcam.send(frame_bgr)
             except Exception as exc:
                 self.vcam_error = str(exc)
                 self._close_vcam()

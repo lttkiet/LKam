@@ -22,6 +22,11 @@ if [[ -z "$PYINSTALLER" ]]; then
   exit 1
 fi
 
+BINARY_ARGS=()
+if [[ -f "$SCRIPT_DIR/native/windows/build/Release/lkam_vcam_source.dll" ]]; then
+  BINARY_ARGS=(--add-binary "$SCRIPT_DIR/native/windows/build/Release/lkam_vcam_source.dll;native/windows/build/Release")
+fi
+
 "$PYINSTALLER" \
   --noconfirm \
   --clean \
@@ -29,8 +34,8 @@ fi
   --windowed \
   --name lkam \
   --paths "$SCRIPT_DIR" \
-  --collect-all pyvirtualcam \
   --collect-all av \
+  ${BINARY_ARGS[@]+"${BINARY_ARGS[@]}"} \
   run.py
 
 OUTPUT="$SCRIPT_DIR/dist/lkam"

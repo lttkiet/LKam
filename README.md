@@ -6,7 +6,7 @@ Turn any connected camera into a cross-platform virtual webcam on **Linux** and 
 
 - **Phone companion app (`android/`)**: Camo-style companion app that captures the phone camera with `Camera2`, encodes H.264 with `MediaCodec`, and transmits frames to the PC host over USB (`adb reverse`), Wi-Fi, or Bluetooth RFCOMM.
 - **PC host (`src/`)**: receives phone streams or captures a local camera source, passes frames through the shared processing middleware (zoom, pan, framing, overlays, color/effects), and outputs the result to the virtual webcam (with preview, snapshot, and recording).
-- **Output**: the processed stream is exposed as a virtual camera (`pyvirtualcam` / `v4l2loopback` on Linux, OBS Virtual Camera / Unity Capture on Windows) for Zoom, Meet, Discord, OBS, and other apps.
+- **Output**: the processed stream is exposed as a virtual camera for Zoom, Meet, Discord, OBS, and other apps — via our own native Media Foundation virtual camera source on Windows 11, and a direct V4L2 output writer on Linux (`v4l2loopback`). No OBS Virtual Camera, Unity Capture, or `pyvirtualcam` package is needed.
 
 ## Features
 
@@ -19,7 +19,7 @@ Turn any connected camera into a cross-platform virtual webcam on **Linux** and 
   - **Any camera source**: choose the Android phone app, auto-detected local/USB cameras, or a custom camera index/device path/stream URL (e.g. `/dev/video0` or `rtsp://...`).
   - Fixed live video preview with **drag-to-pan** and **scroll-wheel zoom**, plus independently scrollable controls.
   - Middle processing layer in OpenCV: **Brightness, Contrast, Saturation, Digital Zoom + Pan X/Y, Sharpness, Grayscale, Flip H/V, Rotate, Framing (Fit letterbox / Fill crop), and text overlays with position and `{time}` substitution**.
-  - **Virtual Webcam Output** via `pyvirtualcam` (Linux `v4l2loopback`, Windows OBS Virtual Camera / Unity Capture).
+  - **Built-in Virtual Webcam Output**: native Media Foundation virtual camera (`MFCreateVirtualCamera` + custom media source DLL) on Windows 11; direct V4L2 YUYV output on Linux `v4l2loopback`.
   - **Snapshot & Recording**: Save `.jpg` snapshots and `.mp4` video recordings to `~/Videos/LKam`.
 
 > **Bluetooth note:** the desktop RFCOMM listener uses Python's `AF_BLUETOOTH` socket API, which is available on Linux only (Windows Python does not support it). The PC must expose an SPP/RFCOMM service on channel 4 (for example via BlueZ `sdptool`, possibly requiring root permissions) and be paired with the phone.
@@ -29,18 +29,20 @@ Turn any connected camera into a cross-platform virtual webcam on **Linux** and 
 ### 1. Python dependencies
 
 ```bash
-python3 -m venv .venv
-# Linux:
-source .venv/bin/activate
-# Windows (PowerShell):
-# .\.venv\Scripts\Activate.ps1
-
-pip install -r requirements.txt
+uv venv
+uv pip install -r requirements.txt
 ```
 
-### 2. Virtual Camera Driver
+### 2. Virtual Camera Output
 
-- **Linux (`v4l2loopback`)**:
+- **Windows 11 (build 22000+) — built-in native virtual camera**:
+  Build the custom Media Foundation media source DLL once, then run the installer as Administrator once (writes HKLM COM registration and copies the DLL to `C:\ProgramData\LKam`):
+  ```bat
+  native\windows\build_vcam.bat
+  native\windows\install_vcam.bat
+  ```
+  Requires Visual Studio C++ build tools. The camera appears as **LKam Virtual Camera** in Windows apps. Uninstall with `native\windows\uninstall_vcam.bat` as Administrator.
+- **Linux (`v4l2loopback` device)**:
   ```bash
   # Ubuntu / Debian
   sudo apt install v4l2loopback-dkms
@@ -48,8 +50,7 @@ pip install -r requirements.txt
   # sudo zypper install v4l2loopback-kmp-default v4l2loopback-utils
   sudo modprobe v4l2loopback devices=1 video_nr=2 card_label="LKam" exclusive_caps=1
   ```
-- **Windows**:
-  Install [OBS Studio](https://obsproject.com/) (28+ includes OBS Virtual Camera) or [Unity Capture](https://github.com/schellingb/UnityCapture).
+  LKam writes YUYV frames directly to `/dev/video2` (or `--vcam-device`).
 
 ### 3. Build & Install Native Android APK
 
