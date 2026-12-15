@@ -58,11 +58,13 @@ import java.util.Arrays;
 import java.util.Enumeration;
 import java.util.List;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 public class MainActivity extends Activity {
@@ -114,6 +116,7 @@ public class MainActivity extends Activity {
     private final Object controlLock = new Object();
     private final AtomicInteger controlGeneration = new AtomicInteger(0);
     private volatile Socket controlSocket;
+    private volatile OutputStream controlOut;
     private final AtomicBoolean wifiListenerRunning = new AtomicBoolean(false);
     private Thread wifiListenerThread;
     private volatile DatagramSocket wifiListenSock;
@@ -125,13 +128,8 @@ public class MainActivity extends Activity {
     private volatile boolean desiredStreaming = false;
     private boolean useFront = false;
     private boolean torchOn = false;
-    private int resIndex = 1; // 0=360p, 1=480p, 2=720p, 3=1080p
-    private final int[][] resolutions = {
-        {640, 360, 1200000},
-        {854, 480, 2000000},
-        {1280, 720, 4000000},
-        {1920, 1080, 6000000}
-    };
+    private int desiredWidth = 854;
+    private int desiredHeight = 480;
     private int targetFps = 30;
     private String activeCameraId = null;
     private Size captureSize = new Size(854, 480);
@@ -166,6 +164,7 @@ public class MainActivity extends Activity {
                 if (desiredStreaming && !streaming.get() && !resumeStreamAfterOpen) {
                     startStreaming();
                 }
+                sendCameraCapabilities();
             } else {
                 desiredStreaming = false;
                 setUiStatus("Camera permission denied", "#EF4444");
@@ -470,8 +469,7 @@ public class MainActivity extends Activity {
             CameraManager mgr = (CameraManager) getSystemService(Context.CAMERA_SERVICE);
             activeCameraId = pickCameraId(mgr);
             if (activeCameraId == null) return;
-            int[] res = resolutions[resIndex];
-            captureSize = chooseBestSize(mgr, activeCameraId, res[0], res[1]);
+            captureSize = chooseBestSize(mgr, activeCameraId, desiredWidth, desiredHeight);
             bestFpsRange = chooseBestFpsRange(mgr, activeCameraId, targetFps);
 
             mgr.openCamera(activeCameraId, new CameraDevice.StateCallback() {
@@ -597,9 +595,10 @@ public class MainActivity extends Activity {
             btnMode.setText("Bluetooth");
             btnMode.setBackgroundColor(Color.parseColor("#4F8CFF"));
             hostInput.setFocusable(false);
-            if (resIndex != 0) {
+            if (desiredWidth != 640 || desiredHeight != 360) {
                 switchingCamera = true;
-                resIndex = 0; // 360p fast mode for Bluetooth (~1 Mbps ceiling)
+                desiredWidth = 640;
+                desiredHeight = 360;
                 openCameraPreviewOnly();
             } else if (wasStreaming && bgHandler != null && cameraDevice != null) {
                 switchingCamera = false;
@@ -887,10 +886,9 @@ public class MainActivity extends Activity {
             }
             if (!streaming.get()) return;
 
-            int[] res = resolutions[resIndex];
             int w = captureSize.getWidth();
             int h = captureSize.getHeight();
-            int bitrate = useBluetooth ? 650000 : res[2];
+            int bitrate = useBluetooth ? 650000 : Math.max(1200000, Math.min(6000000, w * h * 4));
 
             MediaFormat fmt = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h);
             fmt.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
@@ -1097,7 +1095,9 @@ public class MainActivity extends Activity {
                             return;
                         }
                         controlSocket = s;
+                        controlOut = s.getOutputStream();
                     }
+                    sendCameraCapabilities();
                     BufferedReader reader = new BufferedReader(new InputStreamReader(s.getInputStream(), "UTF-8"));
                     String line;
                     while (
@@ -1112,6 +1112,7 @@ public class MainActivity extends Activity {
                     synchronized (controlLock) {
                         if (controlSocket == s) {
                             controlSocket = null;
+                            controlOut = null;
                         }
                     }
                     if (s != null) {
@@ -1134,6 +1135,7 @@ public class MainActivity extends Activity {
                 try { controlSocket.close(); } catch (IOException ignored) {}
                 controlSocket = null;
             }
+            controlOut = null;
         }
         Thread t = controlThread;
         controlThread = null;
@@ -1142,12 +1144,87 @@ public class MainActivity extends Activity {
         }
     }
 
+    private String buildCameraCapabilitiesJson() {
+        try {
+            CameraManager mgr = (CameraManager) getSystemService(Context.CAMERA_SERVICE);
+            String camId = pickCameraId(mgr);
+            if (camId == null) return null;
+            CameraCharacteristics cc = mgr.getCameraCharacteristics(camId);
+            StreamConfigurationMap map = cc.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+            JSONArray resArr = new JSONArray();
+            if (map != null) {
+                Size[] sizes = map.getOutputSizes(MediaCodec.class);
+                if (sizes == null || sizes.length == 0) {
+                    sizes = map.getOutputSizes(SurfaceTexture.class);
+                }
+                if (sizes != null) {
+                    List<Size> filtered = new ArrayList<>();
+                    Set<String> seen = new java.util.HashSet<>();
+                    for (Size s : sizes) {
+                        int sw = s.getWidth();
+                        int sh = s.getHeight();
+                        if (sw < 640 || sh < 360 || sw > 1920 || sh > 1080) continue;
+                        if (sw % 2 != 0 || sh % 2 != 0) continue;
+                        double ratio = (double) sw / (double) sh;
+                        if (ratio < 1.2 || ratio > 1.9) continue;
+                        if (!seen.add(sw + "x" + sh)) continue;
+                        filtered.add(s);
+                    }
+                    filtered.sort((a, b) -> Integer.compare(
+                        b.getWidth() * b.getHeight(), a.getWidth() * a.getHeight()));
+                    int limit = Math.min(filtered.size(), 8);
+                    for (int i = 0; i < limit; i++) {
+                        Size s = filtered.get(i);
+                        JSONArray pair = new JSONArray();
+                        pair.put(s.getWidth());
+                        pair.put(s.getHeight());
+                        resArr.put(pair);
+                    }
+                }
+            }
+            TreeSet<Integer> fpsSet = new TreeSet<>();
+            Range<Integer>[] ranges = cc.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES);
+            if (ranges != null) {
+                for (Range<Integer> r : ranges) {
+                    int upper = r.getUpper();
+                    if (upper >= 5 && upper <= 60) fpsSet.add(upper);
+                }
+            }
+            if (fpsSet.isEmpty()) fpsSet.add(30);
+            JSONArray fpsArr = new JSONArray();
+            for (int f : fpsSet) fpsArr.put(f);
+            JSONObject obj = new JSONObject();
+            obj.put("type", "capabilities");
+            obj.put("resolutions", resArr);
+            obj.put("fps", fpsArr);
+            return obj.toString();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private void sendCameraCapabilities() {
+        final OutputStream os = controlOut;
+        if (os == null) return;
+        new Thread(() -> {
+            String json = buildCameraCapabilitiesJson();
+            if (json == null) return;
+            synchronized (controlLock) {
+                if (controlOut != os) return;
+                try {
+                    os.write((json + "\n").getBytes("UTF-8"));
+                    os.flush();
+                } catch (Exception ignored) {}
+            }
+        }, "CapSend").start();
+    }
+
     private void handleRemoteSettings(String jsonLine) {
         try {
             final JSONObject obj = new JSONObject(jsonLine);
             runOnUiThread(() -> {
-                int w = obj.optInt("width", resolutions[resIndex][0]);
-                int h = obj.optInt("height", resolutions[resIndex][1]);
+                int w = obj.optInt("width", desiredWidth);
+                int h = obj.optInt("height", desiredHeight);
                 int fps = obj.optInt("fps", targetFps);
                 String facing = obj.optString("facing", useFront ? "user" : "environment");
                 boolean wantFront = "user".equals(facing);
@@ -1155,15 +1232,8 @@ public class MainActivity extends Activity {
                 boolean wantStream = obj.optBoolean("streaming", streaming.get());
                 desiredStreaming = wantStream;
 
-                int nextResIndex = resIndex;
-                for (int i = 0; i < resolutions.length; i++) {
-                    if (resolutions[i][0] == w && resolutions[i][1] == h) {
-                        nextResIndex = i;
-                        break;
-                    }
-                }
-
-                boolean needReopen = (nextResIndex != resIndex) || (fps != targetFps) || (wantFront != useFront);
+                boolean needReopen = (w != desiredWidth) || (h != desiredHeight)
+                    || (fps != targetFps) || (wantFront != useFront);
                 if (wantTorch != torchOn) {
                     torchOn = wantTorch;
                     if (!needReopen && captureSession != null && previewRequestBuilder != null && bgHandler != null) {
@@ -1181,10 +1251,12 @@ public class MainActivity extends Activity {
                     switchingCamera = true;
                     resumeStreamAfterOpen = wasStreaming;
                     if (streaming.get()) stopStreaming();
-                    resIndex = nextResIndex;
+                    desiredWidth = Math.max(160, Math.min(3840, w));
+                    desiredHeight = Math.max(120, Math.min(2160, h));
                     targetFps = Math.max(5, Math.min(60, fps));
                     useFront = wantFront;
                     openCameraPreviewOnly();
+                    sendCameraCapabilities();
                     if (wantStream && !hasCameraPermission()) {
                         requestCameraPermission();
                     }

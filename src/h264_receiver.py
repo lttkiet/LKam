@@ -43,6 +43,7 @@ class H264Receiver:
         on_preview_jpeg: Callable[[bytes], None] | None = None,
         control_port: int = 9001,
         on_remote_patch: Callable[[dict], None] | None = None,
+        on_remote_capabilities: Callable[[dict], None] | None = None,
         initial_settings: dict | None = None,
         bt_channel: int = 4,
         enable_bluetooth: bool = True,
@@ -57,6 +58,7 @@ class H264Receiver:
         self.pipeline = pipeline
         self.on_preview_jpeg = on_preview_jpeg
         self.on_remote_patch = on_remote_patch
+        self.on_remote_capabilities = on_remote_capabilities
         self._latest_settings: dict = dict(initial_settings or {})
         self.active_clients: int = 0
         self.active_transport: str = ""
@@ -289,8 +291,12 @@ class H264Receiver:
                         patch = json.loads(raw_line.decode("utf-8"))
                     except (UnicodeDecodeError, json.JSONDecodeError):
                         continue
-                    if isinstance(patch, dict) and self.on_remote_patch is not None:
-                        self.on_remote_patch(patch)
+                    if isinstance(patch, dict):
+                        if patch.get("type") == "capabilities":
+                            if self.on_remote_capabilities is not None:
+                                self.on_remote_capabilities(patch)
+                        elif self.on_remote_patch is not None:
+                            self.on_remote_patch(patch)
         except OSError:
             pass
         finally:

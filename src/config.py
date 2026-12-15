@@ -93,7 +93,7 @@ class StreamSettings:
             and 120 <= patch["height"] <= 2160
         ):
             self.height = patch["height"]
-        if "fps" in patch and isinstance(patch["fps"], int) and 5 <= patch["fps"] <= 60:
+        if "fps" in patch and isinstance(patch["fps"], int) and 1 <= patch["fps"] <= 60:
             self.fps = patch["fps"]
         if (
             "quality" in patch

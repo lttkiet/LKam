@@ -24,7 +24,11 @@ from PySide6.QtWidgets import (
 
 from . import adb
 from .config import AppConfig, RESOLUTION_PRESETS, StreamSettings
-from .local_camera import discover_local_cameras, parse_camera_source
+from .local_camera import (
+    discover_local_cameras,
+    parse_camera_source,
+    probe_camera_capabilities,
+)
 from .pipeline import FramePipeline
 from .server import WebcamServer
 
@@ -285,6 +289,7 @@ class MainWindow(QMainWindow):
     remote_settings_signal = Signal(dict)
     adb_devices_signal = Signal(str)
     camera_sources_signal = Signal(list)
+    capabilities_signal = Signal(dict)
 
     def __init__(
         self,
@@ -306,6 +311,7 @@ class MainWindow(QMainWindow):
         self._source_user_selected = False
         self._discovered_camera_labels: list[str] = []
         self._camera_labels_by_source: dict[object, str] = {}
+        self._capabilities_key: tuple | None = None
         self._frame_lock = threading.Lock()
         self._pending_frame: tuple[bytes, int, int] | None = None
         self._frame_signal_pending = False
@@ -322,6 +328,7 @@ class MainWindow(QMainWindow):
         self._build_ui()
         self.adb_devices_signal.connect(self._set_adb_devices)
         self.camera_sources_signal.connect(self._set_camera_sources)
+        self.capabilities_signal.connect(self._on_capabilities_probed)
         self.server.on_remote_settings = self.remote_settings_signal.emit
         self._sync_controls_from_settings()
 
@@ -459,6 +466,7 @@ class MainWindow(QMainWindow):
         self.txt_custom_source.setPlaceholderText(
             "Camera index, /dev/video0, or rtsp://..."
         )
+        self.txt_custom_source.editingFinished.connect(self._on_custom_source_edited)
         self.txt_custom_source.setVisible(False)
         self.txt_custom_source.setEnabled(False)
         lay.addWidget(self.txt_custom_source)
@@ -529,7 +537,7 @@ class MainWindow(QMainWindow):
 
         # FPS
         row_fps = QHBoxLayout()
-        row_fps.addWidget(QLabel("Target FPS"))
+        row_fps.addWidget(QLabel("Frame Rate"))
         self.cmb_fps = QComboBox()
         for f in (15, 24, 30, 60):
             self.cmb_fps.addItem(f"{f} FPS", f)
@@ -808,6 +816,133 @@ class MainWindow(QMainWindow):
         except (TypeError, ValueError):
             return str(source)
 
+    def _source_identity(self) -> tuple:
+        source = self._selected_source()
+        if source.get("type") == "local":
+            return ("local", source.get("source"))
+        if source.get("type") == "custom":
+            return ("custom", self.txt_custom_source.text().strip())
+        return ("phone", None)
+
+    def _refresh_source_capabilities(self) -> None:
+        source = self._selected_source()
+        probe_source: object | None = None
+        if source.get("type") == "local":
+            probe_source = source.get("source")
+        elif source.get("type") == "custom":
+            text = self.txt_custom_source.text().strip()
+            if text and "://" not in text:
+                probe_source = parse_camera_source(text)
+        if probe_source is None:
+            return
+        identity = self._source_identity()
+
+        def worker() -> None:
+            caps = probe_camera_capabilities(probe_source)
+            resolutions = caps.get("resolutions") or []
+            fps_values = caps.get("fps") or []
+            if resolutions and fps_values:
+                self.capabilities_signal.emit(
+                    {
+                        "identity": identity,
+                        "resolutions": resolutions,
+                        "fps": fps_values,
+                    }
+                )
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_capabilities_probed(self, payload: dict) -> None:
+        if payload.get("identity") != self._source_identity():
+            return
+        self._apply_capabilities(
+            payload.get("resolutions") or [], payload.get("fps") or []
+        )
+
+    def _on_custom_source_edited(self) -> None:
+        if self._syncing_ui or self._selected_source().get("type") != "custom":
+            return
+        self._capabilities_key = None
+        self._refresh_source_capabilities()
+
+    def _apply_capabilities(self, resolutions: list, fps_values: list) -> None:
+        res_opts: list[tuple[int, int]] = []
+        for item in resolutions:
+            if not isinstance(item, (list, tuple)) or len(item) < 2:
+                continue
+            try:
+                width = int(item[0])
+                height = int(item[1])
+            except (TypeError, ValueError):
+                continue
+            if 160 <= width <= 3840 and 120 <= height <= 2160:
+                if (width, height) not in res_opts:
+                    res_opts.append((width, height))
+        fps_opts: list[int] = []
+        for item in fps_values:
+            try:
+                value = int(item)
+            except (TypeError, ValueError):
+                continue
+            if 1 <= value <= 60 and value not in fps_opts:
+                fps_opts.append(value)
+        if not res_opts or not fps_opts:
+            return
+        key = (tuple(res_opts), tuple(fps_opts))
+        if key == self._capabilities_key:
+            return
+        self._capabilities_key = key
+
+        cur_w, cur_h, cur_fps = (
+            self.settings.width,
+            self.settings.height,
+            self.settings.fps,
+        )
+        best_res = min(
+            res_opts,
+            key=lambda r: abs(r[0] - cur_w) + abs(r[1] - cur_h),
+        )
+        best_fps = min(fps_opts, key=lambda f: abs(f - cur_fps))
+
+        self._syncing_ui = True
+        try:
+            self.cmb_res.clear()
+            for width, height in res_opts:
+                preset = next(
+                    (
+                        name
+                        for name, (pw, ph) in RESOLUTION_PRESETS.items()
+                        if (pw, ph) == (width, height)
+                    ),
+                    None,
+                )
+                label = (
+                    f"{preset} ({width}x{height})" if preset else f"{width}x{height}"
+                )
+                self.cmb_res.addItem(label, (width, height))
+            self.cmb_fps.clear()
+            for value in fps_opts:
+                self.cmb_fps.addItem(f"{value} FPS", value)
+            for i in range(self.cmb_res.count()):
+                if self.cmb_res.itemData(i) == best_res:
+                    self.cmb_res.setCurrentIndex(i)
+                    break
+            for i in range(self.cmb_fps.count()):
+                if self.cmb_fps.itemData(i) == best_fps:
+                    self.cmb_fps.setCurrentIndex(i)
+                    break
+        finally:
+            self._syncing_ui = False
+        patch = {"width": best_res[0], "height": best_res[1], "fps": int(best_fps)}
+        if (self.settings.width, self.settings.height, self.settings.fps) != (
+            patch["width"],
+            patch["height"],
+            patch["fps"],
+        ):
+            self._apply_patch(patch)
+        else:
+            self._sync_controls_from_settings()
+
     def _selected_source(self) -> dict:
         data = self.cmb_source.currentData() if hasattr(self, "cmb_source") else None
         if isinstance(data, dict):
@@ -843,6 +978,8 @@ class MainWindow(QMainWindow):
             self._apply_patch({"streaming": False})
         if self.server.local_camera_active():
             self.server.stop_local_camera()
+        self._capabilities_key = None
+        self._refresh_source_capabilities()
         self._update_stream_button()
         self._set_toast("Video source changed")
 
@@ -931,6 +1068,7 @@ class MainWindow(QMainWindow):
         ]
         self._refresh_preview_idle_text()
         self._update_source_specific_controls()
+        self._refresh_source_capabilities()
         self._update_stream_button()
 
     def _refresh_preview_idle_text(self) -> None:
@@ -967,6 +1105,8 @@ class MainWindow(QMainWindow):
             self._update_custom_source_enabled()
         finally:
             self._syncing_ui = False
+        self._capabilities_key = None
+        self._refresh_source_capabilities()
         self._update_source_specific_controls()
         self._update_stream_button()
 
@@ -1162,6 +1302,13 @@ class MainWindow(QMainWindow):
 
     def _refresh_status(self) -> None:
         st = self.server.get_full_status()
+        if self._selected_source().get("type") == "phone":
+            phone_caps = st.get("phone_capabilities") or {}
+            if phone_caps.get("resolutions") and phone_caps.get("fps"):
+                self._apply_capabilities(
+                    phone_caps.get("resolutions") or [],
+                    phone_caps.get("fps") or [],
+                )
         local_active = bool(st.get("local_camera_active"))
         local_source = st.get("local_camera_source")
         local_error = str(st.get("local_camera_error") or "")
@@ -1303,7 +1450,7 @@ class MainWindow(QMainWindow):
         self.lbl_tech.setText(
             f"Transport : {st.get('active_transport') or 'None'} {tech_peer}\n"
             f"Codec     : {st.get('codec') or 'Idle'} | Decode: {float(st.get('decode_ms') or 0):.1f} ms\n"
-            f"Source    : {src} -> Output: {self.settings.width}x{self.settings.height} | FPS: {fps:.1f} (target {self.settings.fps})\n"
+            f"Source    : {src} -> Output: {self.settings.width}x{self.settings.height} | FPS: {fps:.1f}\n"
             f"Bitrate   : {rx_mbps:.2f} Mbps | Total: {total_mb:.2f} MB | Frames: {st.get('total_frames', 0)}\n"
             f"Ports     : H.264 :{self.config.h264_port} | Ctrl :{self.config.control_port} | UDP :{self.config.discovery_port}"
         )

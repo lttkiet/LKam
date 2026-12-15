@@ -41,6 +41,75 @@ def _open_capture(source: CameraSource) -> Any:
     return cv2.VideoCapture(source)
 
 
+_PROBE_SIZES: tuple[tuple[int, int], ...] = (
+    (640, 360),
+    (640, 480),
+    (854, 480),
+    (800, 600),
+    (1024, 768),
+    (1280, 720),
+    (1280, 960),
+    (1600, 900),
+    (1920, 1080),
+)
+
+
+def probe_camera_capabilities(source: CameraSource) -> dict:
+    """Probe a local camera for resolutions it actually negotiates and its measured FPS."""
+    if cv2 is None:
+        return {"resolutions": [], "fps": []}
+    with _capture_open_lock:
+        if _camera_in_use.is_set():
+            return {"resolutions": [], "fps": []}
+        capture = _open_capture(source)
+        if capture is None:
+            return {"resolutions": [], "fps": []}
+        try:
+            if not capture.isOpened():
+                return {"resolutions": [], "fps": []}
+            sizes: list[tuple[int, int]] = []
+            for target_w, target_h in _PROBE_SIZES:
+                capture.set(cv2.CAP_PROP_FRAME_WIDTH, target_w)
+                capture.set(cv2.CAP_PROP_FRAME_HEIGHT, target_h)
+                actual_w = int(round(capture.get(cv2.CAP_PROP_FRAME_WIDTH)))
+                actual_h = int(round(capture.get(cv2.CAP_PROP_FRAME_HEIGHT)))
+                if (
+                    actual_w >= 160
+                    and actual_h >= 120
+                    and actual_w % 2 == 0
+                    and actual_h % 2 == 0
+                    and (actual_w, actual_h) not in sizes
+                ):
+                    sizes.append((actual_w, actual_h))
+            sizes.sort(key=lambda size: size[0] * size[1])
+            fps_values: list[int] = []
+            if sizes:
+                chosen = sizes[0]
+                capture.set(cv2.CAP_PROP_FRAME_WIDTH, chosen[0])
+                capture.set(cv2.CAP_PROP_FRAME_HEIGHT, chosen[1])
+                timestamps: list[float] = []
+                start = time.monotonic()
+                while time.monotonic() - start < 0.7:
+                    ok, _frame = capture.read()
+                    if not ok:
+                        break
+                    timestamps.append(time.monotonic())
+                    if len(timestamps) >= 2 and timestamps[-1] - timestamps[0] >= 0.25:
+                        break
+                if len(timestamps) >= 2:
+                    span = timestamps[-1] - timestamps[0]
+                    if span > 0:
+                        measured = int(round((len(timestamps) - 1) / span))
+                        if measured >= 1:
+                            fps_values = [min(60, measured)]
+            return {
+                "resolutions": [[w, h] for w, h in sizes],
+                "fps": fps_values,
+            }
+        finally:
+            capture.release()
+
+
 def discover_local_cameras(max_devices: int = 5) -> list[dict]:
     """Probe local camera indices and return `{"source", "label"}` entries."""
     if cv2 is None:

@@ -25,6 +25,7 @@ class WebcamServer:
         self._h264_receiver: H264Receiver | None = None
         self._discovery: DiscoveryService | None = None
         self._local_camera = LocalCameraSource(pipeline)
+        self._phone_capabilities: dict = {"resolutions": [], "fps": []}
         self.on_remote_settings: Callable[[dict], None] | None = None
 
     def notify_settings_changed(self) -> None:
@@ -60,6 +61,38 @@ class WebcamServer:
         if self._h264_receiver is None:
             return 0
         return self._h264_receiver.control_clients
+
+    def phone_capabilities(self) -> dict:
+        return self._phone_capabilities
+
+    def _on_phone_capabilities(self, payload: dict) -> None:
+        resolutions: list[list[int]] = []
+        for item in payload.get("resolutions") or []:
+            if not isinstance(item, (list, tuple)) or len(item) < 2:
+                continue
+            try:
+                width = int(item[0])
+                height = int(item[1])
+            except (TypeError, ValueError):
+                continue
+            if width > 0 and height > 0:
+                pair = [width, height]
+                if pair not in resolutions:
+                    resolutions.append(pair)
+        fps_values: list[int] = []
+        for value in payload.get("fps") or []:
+            try:
+                fps = int(value)
+            except (TypeError, ValueError):
+                continue
+            if fps > 0 and fps not in fps_values:
+                fps_values.append(fps)
+        fps_values.sort()
+        if resolutions and fps_values:
+            self._phone_capabilities = {
+                "resolutions": resolutions,
+                "fps": fps_values,
+            }
 
     def local_camera_status(self) -> dict:
         return self._local_camera.status()
@@ -106,6 +139,7 @@ class WebcamServer:
                 "control_clients": self._h264_receiver.control_clients
                 if self._h264_receiver
                 else 0,
+                "phone_capabilities": self._phone_capabilities,
                 "native_clients": native_clients,
                 "active_transport": active_transport,
                 "active_peer": active_peer,
@@ -161,6 +195,7 @@ class WebcamServer:
             self.pipeline,
             control_port=self.config.control_port,
             on_remote_patch=self._on_native_patch,
+            on_remote_capabilities=self._on_phone_capabilities,
             initial_settings=self.settings.to_dict(),
             bt_channel=self.config.bt_channel,
             enable_bluetooth=self.config.enable_bluetooth,
