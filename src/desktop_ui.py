@@ -181,9 +181,7 @@ class PreviewLabel(QLabel):
 
     def __init__(self, settings: StreamSettings) -> None:
         super().__init__(
-            "◉\n\nNo active video source\n\n"
-            "Choose a local camera, custom URL, or optional Phone (Android app) source,\n"
-            "then click here or press Start Stream."
+            "◉\n\nNo active video source\n\nClick here or press Start Stream."
         )
         self.settings = settings
         self.setAlignment(Qt.AlignCenter)
@@ -309,6 +307,7 @@ class MainWindow(QMainWindow):
         self._stream_button_state: bool | None = None
         self._adb_has_devices = False
         self._cameras_scanned = False
+        self._scanning_cameras = False
         self._source_user_selected = False
         self._discovered_camera_labels: list[str] = []
         self._camera_labels_by_source: dict[object, str] = {}
@@ -419,6 +418,7 @@ class MainWindow(QMainWindow):
         self.lbl_vcam_hint = QLabel("")
         self.lbl_vcam_hint.setObjectName("Muted")
         self.lbl_vcam_hint.setWordWrap(True)
+        self.lbl_vcam_hint.hide()
         left_layout.addWidget(self.lbl_vcam_hint)
 
         body.addWidget(left_card, stretch=3)
@@ -454,7 +454,7 @@ class MainWindow(QMainWindow):
 
         row = QHBoxLayout()
         self.cmb_source = QComboBox()
-        self.cmb_source.addItem("Phone (Android app, optional)", {"type": "phone"})
+        self.cmb_source.addItem("Phone (Android app)", {"type": "phone"})
         self.cmb_source.addItem("Custom camera / URL", {"type": "custom"})
         self.cmb_source.currentIndexChanged.connect(self._on_source_changed)
         self.btn_source_refresh = QPushButton("Refresh Cameras")
@@ -464,19 +464,16 @@ class MainWindow(QMainWindow):
         lay.addLayout(row)
 
         self.txt_custom_source = QLineEdit()
-        self.txt_custom_source.setPlaceholderText(
-            "Camera index, /dev/video0, or rtsp://..."
-        )
+        self.txt_custom_source.setPlaceholderText("Camera index, device path, or URL")
         self.txt_custom_source.editingFinished.connect(self._on_custom_source_edited)
         self.txt_custom_source.setVisible(False)
         self.txt_custom_source.setEnabled(False)
         lay.addWidget(self.txt_custom_source)
 
-        self.lbl_source_info = QLabel(
-            "Local cameras work without a phone; Phone (Android app) is optional."
-        )
+        self.lbl_source_info = QLabel("")
         self.lbl_source_info.setObjectName("Muted")
         self.lbl_source_info.setWordWrap(True)
+        self.lbl_source_info.hide()
         lay.addWidget(self.lbl_source_info)
         return card
 
@@ -486,16 +483,9 @@ class MainWindow(QMainWindow):
         lay.setContentsMargins(14, 14, 14, 14)
         lay.setSpacing(8)
 
-        t = QLabel("Connect Phone (optional)")
+        t = QLabel("Connect Phone")
         t.setObjectName("SectionTitle")
         lay.addWidget(t)
-
-        self.lbl_conn_info = QLabel(
-            "USB: 127.0.0.1:9000\nWi-Fi: loading...\nBluetooth: checking..."
-        )
-        self.lbl_conn_info.setObjectName("MonoBox")
-        self.lbl_conn_info.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        lay.addWidget(self.lbl_conn_info)
 
         adb_row = QHBoxLayout()
         self.btn_adb_connect = QPushButton("Connect via USB (ADB)")
@@ -679,13 +669,13 @@ class MainWindow(QMainWindow):
         row_overlay = QHBoxLayout()
         row_overlay.addWidget(QLabel("Overlay"))
         self.txt_overlay = QLineEdit()
-        self.txt_overlay.setPlaceholderText("Text overlay ({time} supported)")
+        self.txt_overlay.setPlaceholderText("Overlay text ({time})")
         self.txt_overlay.textChanged.connect(self._on_overlay_text_changed)
         row_overlay.addWidget(self.txt_overlay, stretch=1)
         lay.addLayout(row_overlay)
 
         row_overlay_pos = QHBoxLayout()
-        row_overlay_pos.addWidget(QLabel("Overlay Position"))
+        row_overlay_pos.addWidget(QLabel("Position"))
         self.cmb_overlay_pos = QComboBox()
         for label, value in (
             ("Top Left", "top-left"),
@@ -982,14 +972,24 @@ class MainWindow(QMainWindow):
         self._capabilities_key = None
         self._refresh_source_capabilities()
         self._update_stream_button()
-        self._set_toast("Video source changed")
+
+    def _set_source_info(self, text: str = "", error: bool = False) -> None:
+        if text:
+            self.lbl_source_info.setStyleSheet("color: #fca5a5;" if error else "")
+            self.lbl_source_info.setText(text)
+            self.lbl_source_info.setVisible(True)
+        else:
+            self.lbl_source_info.setStyleSheet("")
+            self.lbl_source_info.setText("")
+            self.lbl_source_info.setVisible(False)
 
     def _refresh_camera_sources(self) -> None:
         if self.server.local_camera_active():
-            self._set_toast("Stop the camera before refreshing sources")
+            self._set_source_info("Stop the camera before refreshing.", error=True)
             return
         self.btn_source_refresh.setEnabled(False)
-        self.lbl_source_info.setText("Scanning local cameras...")
+        self._scanning_cameras = True
+        self._set_source_info("Scanning cameras...")
 
         def worker() -> None:
             devices = discover_local_cameras()
@@ -1011,6 +1011,8 @@ class MainWindow(QMainWindow):
                 },
             ]
         if self.server.local_camera_active() and not devices:
+            self._scanning_cameras = False
+            self._set_source_info("Stop the camera before refreshing.", error=True)
             return
         self._camera_labels_by_source = {}
         for device in devices:
@@ -1020,7 +1022,7 @@ class MainWindow(QMainWindow):
         self._syncing_ui = True
         try:
             self.cmb_source.clear()
-            self.cmb_source.addItem("Phone (Android app, optional)", {"type": "phone"})
+            self.cmb_source.addItem("Phone (Android app)", {"type": "phone"})
             for device in devices:
                 source = device.get("source")
                 label = self._camera_labels_by_source.get(source, f"Camera {source}")
@@ -1061,6 +1063,7 @@ class MainWindow(QMainWindow):
         finally:
             self._syncing_ui = False
         self._cameras_scanned = True
+        self._scanning_cameras = False
         self._discovered_camera_labels = [
             self._camera_labels_by_source.get(
                 device.get("source"), f"Camera {device.get('source')}"
@@ -1076,22 +1079,17 @@ class MainWindow(QMainWindow):
         if self._discovered_camera_labels:
             cameras = ", ".join(self._discovered_camera_labels)
             self.preview.set_idle_text(
-                "◉\n\nNo active video source\n\n"
-                f"Local cameras detected: {cameras}\n"
-                "Click here or press Start Stream.\n"
-                "Phone app is optional."
+                f"◉\n\nNo active video source\n\nAvailable: {cameras}\n"
+                "Click here or press Start Stream."
             )
         elif self._cameras_scanned:
             self.preview.set_idle_text(
                 "◉\n\nNo local cameras detected\n\n"
-                "Connect a USB/laptop camera or use the optional Phone (Android app),\n"
-                "then click Refresh Cameras. You can also use Custom camera / URL."
+                "Connect a camera or choose Phone, then click Refresh Cameras."
             )
         else:
             self.preview.set_idle_text(
-                "◉\n\nNo active video source\n\n"
-                "Choose a local camera, custom URL, or optional Phone (Android app) source,\n"
-                "then click here or press Start Stream."
+                "◉\n\nNo active video source\n\nClick here or press Start Stream."
             )
 
     def _set_custom_source(self, value: str) -> None:
@@ -1128,11 +1126,9 @@ class MainWindow(QMainWindow):
         if source.get("type") == "phone":
             next_state = not self.settings.streaming
             self._apply_patch({"streaming": next_state})
-            self._set_toast("Stream requested" if next_state else "Stream stopped")
             return
         if self.server.local_camera_active():
             self.server.stop_local_camera()
-            self._set_toast("Local camera stopped")
         else:
             local_source = self._resolve_local_source()
             if local_source is None:
@@ -1144,9 +1140,6 @@ class MainWindow(QMainWindow):
                 self._update_stream_button()
                 self._refresh_status()
                 return
-            self._set_toast(
-                f"Local camera started: {self._display_source_name(local_source)}"
-            )
         self._update_stream_button()
         self._refresh_status()
 
@@ -1237,7 +1230,7 @@ class MainWindow(QMainWindow):
         self._sync_controls_from_settings()
 
     def _set_adb_devices(self, text: str) -> None:
-        self._adb_has_devices = text.startswith("USB Devices:")
+        self._adb_has_devices = text.startswith("ADB: ")
         self.lbl_adb_devices.setText(text)
 
     def _set_toast(self, text: str, error: bool = False) -> None:
@@ -1290,11 +1283,11 @@ class MainWindow(QMainWindow):
         def worker() -> None:
             ok, devs, msg = adb.list_devices()
             if not ok:
-                text = msg or "ADB not available"
+                text = msg or "ADB unavailable"
             elif not devs:
-                text = "No USB Android devices detected."
+                text = "No ADB devices"
             else:
-                text = "USB Devices: " + ", ".join(
+                text = "ADB: " + ", ".join(
                     f"{d.model or d.serial} ({d.state})" for d in devs
                 )
             self.adb_devices_signal.emit(text)
@@ -1337,25 +1330,16 @@ class MainWindow(QMainWindow):
             self.badge_stream.setStyleSheet("")
 
         if local_error:
-            self.lbl_source_info.setStyleSheet("color: #fca5a5;")
-            self.lbl_source_info.setText(f"Camera error: {local_error}")
+            self._set_source_info(f"Camera error: {local_error}", error=True)
             if self.preview._pixmap is None or self.preview._pixmap.isNull():
                 self.preview.set_idle_text(
-                    "◉\n\nCamera error\n\n"
-                    f"{local_error}\n"
-                    "Choose another source or click Refresh Cameras.",
+                    f"◉\n\nCamera error\n\n{local_error}",
                     error=True,
                 )
-        elif local_active:
-            self.lbl_source_info.setStyleSheet("")
-            self.lbl_source_info.setText(
-                f"Local camera active: {self._display_source_name(local_source)}"
-            )
+        elif self._scanning_cameras:
+            self._set_source_info("Scanning cameras...")
         else:
-            self.lbl_source_info.setStyleSheet("")
-            self.lbl_source_info.setText(
-                "Local cameras work without a phone; Phone (Android app) is optional."
-            )
+            self._set_source_info()
             if self.preview._pixmap is None or self.preview._pixmap.isNull():
                 self._refresh_preview_idle_text()
 
@@ -1365,15 +1349,11 @@ class MainWindow(QMainWindow):
         if not st.get("vcam_enabled"):
             self.badge_vcam.setText("Virtual Cam: Disabled")
             self.badge_vcam.setStyleSheet("")
-            self.lbl_vcam_hint.setStyleSheet("")
-            self.lbl_vcam_hint.setText("Virtual camera disabled (--no-vcam).")
+            self.lbl_vcam_hint.hide()
         elif st.get("vcam_active"):
             self.badge_vcam.setText(f"Virtual Cam: {st.get('vcam_device') or 'Active'}")
             self.badge_vcam.setStyleSheet("color: #22c55e; border-color: #22c55e;")
-            self.lbl_vcam_hint.setStyleSheet("")
-            self.lbl_vcam_hint.setText(
-                f"Outputting to {st.get('vcam_device')} (Zoom / Meet / Discord / OBS)."
-            )
+            self.lbl_vcam_hint.hide()
         else:
             err = st.get("vcam_error")
             if err:
@@ -1381,11 +1361,11 @@ class MainWindow(QMainWindow):
                 self.badge_vcam.setStyleSheet("color: #ef4444; border-color: #ef4444;")
                 self.lbl_vcam_hint.setStyleSheet("color: #fca5a5;")
                 self.lbl_vcam_hint.setText(f"Virtual cam error: {err}")
+                self.lbl_vcam_hint.show()
             else:
                 self.badge_vcam.setText("Virtual Cam: Not Active")
                 self.badge_vcam.setStyleSheet("")
-                self.lbl_vcam_hint.setStyleSheet("")
-                self.lbl_vcam_hint.setText("Virtual cam activates on first frame.")
+                self.lbl_vcam_hint.hide()
 
         if st.get("is_recording"):
             self.badge_rec.show()
@@ -1403,11 +1383,6 @@ class MainWindow(QMainWindow):
             f"Bluetooth: RFCOMM ch{st.get('bt_channel')} (Listening)"
             if st.get("bt_active")
             else f"Bluetooth: Unavailable ({st.get('bt_error') or 'disabled'})"
-        )
-        self.lbl_conn_info.setText(
-            f"USB (ADB): {st.get('native_usb_addr')}\n"
-            f"Wi-Fi    : {wifi_addrs[0]}\n"
-            f"{bt_line}"
         )
 
         # Update discovered Wi-Fi phones if changed
@@ -1453,6 +1428,9 @@ class MainWindow(QMainWindow):
             f"Codec     : {st.get('codec') or 'Idle'} | Decode: {float(st.get('decode_ms') or 0):.1f} ms\n"
             f"Source    : {src} -> Output: {self.settings.width}x{self.settings.height} | FPS: {fps:.1f}\n"
             f"Bitrate   : {rx_mbps:.2f} Mbps | Total: {total_mb:.2f} MB | Frames: {st.get('total_frames', 0)}\n"
+            f"USB       : {st.get('native_usb_addr')}\n"
+            f"Wi-Fi     : {wifi_addrs[0]}\n"
+            f"{bt_line}\n"
             f"Ports     : H.264 :{self.config.h264_port} | Ctrl :{self.config.control_port} | UDP :{self.config.discovery_port}"
         )
 
