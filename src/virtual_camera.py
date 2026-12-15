@@ -81,6 +81,15 @@ if sys.platform == "win32":
             ("bInheritHandle", wintypes.BOOL),
         ]
 
+    class _Overlapped(ctypes.Structure):
+        _fields_ = [
+            ("Internal", ctypes.c_void_p),
+            ("InternalHigh", ctypes.c_void_p),
+            ("Offset", wintypes.DWORD),
+            ("OffsetHigh", wintypes.DWORD),
+            ("hEvent", wintypes.HANDLE),
+        ]
+
     _kernel32.CreateNamedPipeW.argtypes = [
         wintypes.LPCWSTR,
         wintypes.DWORD,
@@ -92,16 +101,48 @@ if sys.platform == "win32":
         ctypes.POINTER(_SecurityAttributes),
     ]
     _kernel32.CreateNamedPipeW.restype = wintypes.HANDLE
-    _kernel32.ConnectNamedPipe.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
+    _kernel32.ConnectNamedPipe.argtypes = [
+        wintypes.HANDLE,
+        ctypes.POINTER(_Overlapped),
+    ]
     _kernel32.ConnectNamedPipe.restype = wintypes.BOOL
     _kernel32.WriteFile.argtypes = [
         wintypes.HANDLE,
         ctypes.c_char_p,
         wintypes.DWORD,
-        ctypes.POINTER(wintypes.DWORD),
         ctypes.c_void_p,
+        ctypes.POINTER(_Overlapped),
     ]
     _kernel32.WriteFile.restype = wintypes.BOOL
+    _kernel32.CreateEventW.argtypes = [
+        ctypes.c_void_p,
+        wintypes.BOOL,
+        wintypes.BOOL,
+        wintypes.LPCWSTR,
+    ]
+    _kernel32.CreateEventW.restype = wintypes.HANDLE
+    _kernel32.SetEvent.argtypes = [wintypes.HANDLE]
+    _kernel32.SetEvent.restype = wintypes.BOOL
+    _kernel32.ResetEvent.argtypes = [wintypes.HANDLE]
+    _kernel32.ResetEvent.restype = wintypes.BOOL
+    _kernel32.WaitForMultipleObjects.argtypes = [
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.HANDLE),
+        wintypes.BOOL,
+        wintypes.DWORD,
+    ]
+    _kernel32.WaitForMultipleObjects.restype = wintypes.DWORD
+    _kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    _kernel32.WaitForSingleObject.restype = wintypes.DWORD
+    _kernel32.CancelIoEx.argtypes = [wintypes.HANDLE, ctypes.POINTER(_Overlapped)]
+    _kernel32.CancelIoEx.restype = wintypes.BOOL
+    _kernel32.GetOverlappedResult.argtypes = [
+        wintypes.HANDLE,
+        ctypes.POINTER(_Overlapped),
+        ctypes.POINTER(wintypes.DWORD),
+        wintypes.BOOL,
+    ]
+    _kernel32.GetOverlappedResult.restype = wintypes.BOOL
     _kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
     _kernel32.CloseHandle.restype = wintypes.BOOL
     _advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes = [
@@ -118,11 +159,14 @@ if sys.platform == "win32":
 
     _INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
     _PIPE_ACCESS_OUTBOUND = 0x00000002
+    _FILE_FLAG_OVERLAPPED = 0x40000000
     _PIPE_TYPE_BYTE = 0x00000000
     _PIPE_READMODE_BYTE = 0x00000000
     _PIPE_WAIT = 0x00000000
     _PIPE_UNLIMITED_INSTANCES = 255
+    _ERROR_IO_PENDING = 997
     _ERROR_PIPE_CONNECTED = 535
+    _WAIT_OBJECT_0 = 0
 
 
 class WindowsNativeVirtualCamera:
@@ -144,9 +188,9 @@ class WindowsNativeVirtualCamera:
         self._cond = threading.Condition()
         self._latest_frame: Any = None
         self._frame_seq = 0
-        self._handle_lock = threading.Lock()
-        self._pipe_handle: int | None = None
         self._security_descriptor: int | None = None
+        self._stop_handle: int | None = None
+        self._io_event: int | None = None
         self._thread: threading.Thread | None = None
         self._error = ""
 
@@ -161,15 +205,14 @@ class WindowsNativeVirtualCamera:
             self._load_and_start_camera()
         except Exception:
             self._stop.set()
+            if self._stop_handle:
+                _kernel32.SetEvent(self._stop_handle)
             with self._cond:
                 self._cond.notify_all()
-            self._close_pipe_handle()
             if self._thread is not None:
-                self._thread.join(timeout=1.0)
+                self._thread.join(timeout=3.0)
                 self._thread = None
-            if self._security_descriptor:
-                _kernel32.LocalFree(self._security_descriptor)
-                self._security_descriptor = None
+            self._close_handles()
             raise
 
     def _start_pipe_thread(self) -> None:
@@ -179,10 +222,49 @@ class WindowsNativeVirtualCamera:
         ):
             raise VirtualCameraError("Failed to create named pipe security descriptor")
         self._security_descriptor = sd.value
+        self._stop_handle = _kernel32.CreateEventW(None, True, False, None)
+        self._io_event = _kernel32.CreateEventW(None, True, False, None)
+        if not self._stop_handle or not self._io_event:
+            raise VirtualCameraError(
+                "Failed to create named pipe synchronization events"
+            )
         self._thread = threading.Thread(
             target=self._pipe_loop, name="LKamVCamPipe", daemon=True
         )
         self._thread.start()
+
+    def _wait_io(self, handle: int, ov: _Overlapped) -> bool:
+        handles = (wintypes.HANDLE * 2)(self._io_event, self._stop_handle)
+        result = _kernel32.WaitForMultipleObjects(2, handles, False, 0xFFFFFFFF)
+        if result == _WAIT_OBJECT_0 and not self._stop.is_set():
+            return True
+        _kernel32.CancelIoEx(handle, ctypes.byref(ov))
+        _kernel32.WaitForSingleObject(self._io_event, 5000)
+        return False
+
+    def _write_all(self, handle: int, data: bytes) -> bool:
+        view = memoryview(data)
+        offset = 0
+        while offset < len(view):
+            chunk = bytes(view[offset:])
+            ov = _Overlapped()
+            ov.hEvent = self._io_event
+            _kernel32.ResetEvent(self._io_event)
+            ok = _kernel32.WriteFile(handle, chunk, len(chunk), None, ctypes.byref(ov))
+            if not ok:
+                if ctypes.get_last_error() != _ERROR_IO_PENDING:
+                    return False
+                if not self._wait_io(handle, ov):
+                    return False
+            transferred = wintypes.DWORD(0)
+            if not _kernel32.GetOverlappedResult(
+                handle, ctypes.byref(ov), ctypes.byref(transferred), True
+            ):
+                return False
+            if transferred.value == 0:
+                return False
+            offset += transferred.value
+        return True
 
     def _load_and_start_camera(self) -> None:
         dll_path = _find_vcam_dll()
@@ -205,12 +287,16 @@ class WindowsNativeVirtualCamera:
                 f"Failed to start native virtual camera (HRESULT 0x{code:08X}). {VALID_INSTALL_HINT}"
             )
 
-    def _close_pipe_handle(self) -> None:
-        with self._handle_lock:
-            handle = self._pipe_handle
-            self._pipe_handle = None
-        if handle is not None and handle != _INVALID_HANDLE_VALUE:
-            _kernel32.CloseHandle(handle)
+    def _close_handles(self) -> None:
+        if self._io_event:
+            _kernel32.CloseHandle(self._io_event)
+            self._io_event = None
+        if self._stop_handle:
+            _kernel32.CloseHandle(self._stop_handle)
+            self._stop_handle = None
+        if self._security_descriptor:
+            _kernel32.LocalFree(self._security_descriptor)
+            self._security_descriptor = None
 
     def _pipe_loop(self) -> None:
         if sys.platform != "win32":
@@ -223,7 +309,7 @@ class WindowsNativeVirtualCamera:
         while not self._stop.is_set():
             handle = _kernel32.CreateNamedPipeW(
                 PIPE_NAME,
-                _PIPE_ACCESS_OUTBOUND,
+                _PIPE_ACCESS_OUTBOUND | _FILE_FLAG_OVERLAPPED,
                 _PIPE_TYPE_BYTE | _PIPE_READMODE_BYTE | _PIPE_WAIT,
                 _PIPE_UNLIMITED_INSTANCES,
                 4 * 1024 * 1024,
@@ -235,19 +321,31 @@ class WindowsNativeVirtualCamera:
                 self._error = f"CreateNamedPipe failed ({ctypes.get_last_error()})"
                 self._stop.wait(0.1)
                 continue
-            with self._handle_lock:
-                self._pipe_handle = handle
-            connected = _kernel32.ConnectNamedPipe(handle, None)
+            connect_ov = _Overlapped()
+            connect_ov.hEvent = self._io_event
+            _kernel32.ResetEvent(self._io_event)
+            connected = _kernel32.ConnectNamedPipe(handle, ctypes.byref(connect_ov))
             if not connected:
                 err = ctypes.get_last_error()
-                if err != _ERROR_PIPE_CONNECTED:
-                    with self._handle_lock:
-                        if self._pipe_handle == handle:
-                            self._pipe_handle = None
-                    _kernel32.CloseHandle(handle)
-                    if not self._stop.is_set():
-                        self._stop.wait(0.05)
-                    continue
+                if err == _ERROR_PIPE_CONNECTED:
+                    connected = True
+                elif err == _ERROR_IO_PENDING:
+                    connected = self._wait_io(handle, connect_ov)
+                    if connected:
+                        transferred = wintypes.DWORD(0)
+                        connected = bool(
+                            _kernel32.GetOverlappedResult(
+                                handle,
+                                ctypes.byref(connect_ov),
+                                ctypes.byref(transferred),
+                                True,
+                            )
+                        )
+            if not connected:
+                _kernel32.CloseHandle(handle)
+                if not self._stop.is_set():
+                    self._stop.wait(0.05)
+                continue
             last_seq = 0
             while not self._stop.is_set():
                 frame, seq = self._wait_frame(last_seq)
@@ -266,28 +364,7 @@ class WindowsNativeVirtualCamera:
                         break
                 except OSError:
                     break
-            with self._handle_lock:
-                if self._pipe_handle == handle:
-                    self._pipe_handle = None
             _kernel32.CloseHandle(handle)
-
-    def _write_all(self, handle: int, data: bytes) -> bool:
-        view = memoryview(data)
-        offset = 0
-        while offset < len(view):
-            chunk = bytes(view[offset:])
-            written = wintypes.DWORD(0)
-            ok = _kernel32.WriteFile(
-                handle,
-                chunk,
-                len(chunk),
-                ctypes.byref(written),
-                None,
-            )
-            if not ok or written.value == 0:
-                return False
-            offset += written.value
-        return True
 
     def _wait_frame(self, last_seq: int) -> tuple[Any | None, int]:
         with self._cond:
@@ -317,11 +394,12 @@ class WindowsNativeVirtualCamera:
 
     def close(self) -> None:
         self._stop.set()
+        if self._stop_handle:
+            _kernel32.SetEvent(self._stop_handle)
         with self._cond:
             self._cond.notify_all()
-        self._close_pipe_handle()
         if self._thread is not None:
-            self._thread.join(timeout=2.0)
+            self._thread.join(timeout=3.0)
             self._thread = None
         if self._dll is not None:
             try:
@@ -329,9 +407,7 @@ class WindowsNativeVirtualCamera:
             except Exception:
                 pass
             self._dll = None
-        if self._security_descriptor:
-            _kernel32.LocalFree(self._security_descriptor)
-            self._security_descriptor = None
+        self._close_handles()
 
 
 if sys.platform.startswith("linux"):
