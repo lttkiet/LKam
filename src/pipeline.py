@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime as dt
 import threading
 import time
+from collections import deque
 from pathlib import Path
 from typing import Any, Callable
 
@@ -41,8 +42,7 @@ class FramePipeline:
         self.measured_fps: float = 0.0
         self.source_width: int = 0
         self.source_height: int = 0
-        self._fps_window_start: float = time.monotonic()
-        self._fps_window_frames: int = 0
+        self._frame_times: deque[float] = deque()
 
         self._vcam: Any = None
         self._vcam_size: tuple[int, int, int] | None = None
@@ -206,48 +206,78 @@ class FramePipeline:
         font = cv2.FONT_HERSHEY_SIMPLEX
         margin = max(10, int(round(min(w, h) * 0.025)))
         scale = max(0.4, min(1.6, w / 1000.0))
-        thickness = max(1, int(round(scale * 2)))
-        (text_w, text_h), baseline = cv2.getTextSize(text, font, scale, thickness)
-        padding = margin + thickness + 2
-        max_w = max(1, w - 2 * padding)
-        max_h = max(1, h - 2 * padding)
-        while scale > 0.25 and (text_w > max_w or text_h + baseline > max_h):
-            scale *= 0.9
+        while True:
             thickness = max(1, int(round(scale * 2)))
-            (text_w, text_h), baseline = cv2.getTextSize(text, font, scale, thickness)
             padding = margin + thickness + 2
             max_w = max(1, w - 2 * padding)
             max_h = max(1, h - 2 * padding)
+            lines: list[str] = []
+            for raw_line in text.splitlines() or [text]:
+                current = ""
+                for word in raw_line.split(" "):
+                    candidate = word if not current else f"{current} {word}"
+                    candidate_w = cv2.getTextSize(candidate, font, scale, thickness)[0][
+                        0
+                    ]
+                    if not current or candidate_w <= max_w:
+                        current = candidate
+                    else:
+                        lines.append(current)
+                        current = word
+                lines.append(current)
+            metrics = [cv2.getTextSize(line, font, scale, thickness) for line in lines]
+            gap = max(2, int(round(scale * 6)))
+            text_w = max((m[0][0] for m in metrics), default=0)
+            total_h = sum(m[0][1] + m[1] for m in metrics) + gap * (len(metrics) - 1)
+            if scale <= 0.1 or (text_w <= max_w and total_h <= max_h):
+                break
+            scale *= 0.9
         pos = self.settings.overlay_position
-        x = padding if pos.endswith("left") else w - padding - text_w
-        y = padding + text_h if pos.startswith("top") else h - padding - baseline
-        x = max(padding, min(w - padding - text_w, x))
-        y = max(padding + text_h, min(h - padding - baseline, y))
-        cv2.putText(
-            frame_bgr, text, (x, y), font, scale, (0, 0, 0), thickness + 2, cv2.LINE_AA
-        )
-        cv2.putText(
-            frame_bgr,
-            text,
-            (x, y),
-            font,
-            scale,
-            (255, 255, 255),
-            thickness,
-            cv2.LINE_AA,
-        )
+        top = pos.startswith("top")
+        left = pos.endswith("left")
+        cursor_y = padding if top else h - padding - total_h
+        for line, ((line_w, line_h), baseline) in zip(lines, metrics):
+            x = padding if left else w - padding - line_w
+            y = cursor_y + line_h
+            x = max(padding, min(w - padding - line_w, x))
+            y = max(line_h, min(h - padding - baseline, y))
+            cv2.putText(
+                frame_bgr,
+                line,
+                (x, y),
+                font,
+                scale,
+                (0, 0, 0),
+                thickness + 2,
+                cv2.LINE_AA,
+            )
+            cv2.putText(
+                frame_bgr,
+                line,
+                (x, y),
+                font,
+                scale,
+                (255, 255, 255),
+                thickness,
+                cv2.LINE_AA,
+            )
+            cursor_y += line_h + baseline + gap
         return frame_bgr
 
     def _record_frame_timing(self) -> None:
         now = time.monotonic()
         self.latest_frame_time = now
         self.total_frames += 1
-        self._fps_window_frames += 1
-        elapsed = now - self._fps_window_start
-        if elapsed >= 1.0:
-            self.measured_fps = round(self._fps_window_frames / elapsed, 1)
-            self._fps_window_start = now
-            self._fps_window_frames = 0
+        self._frame_times.append(now)
+        while len(self._frame_times) > 1 and now - self._frame_times[0] > 2.0:
+            self._frame_times.popleft()
+        if len(self._frame_times) >= 2:
+            span = self._frame_times[-1] - self._frame_times[0]
+            self.measured_fps = (
+                round((len(self._frame_times) - 1) / span, 1) if span > 0 else 0.0
+            )
+        else:
+            self.measured_fps = 0.0
 
     def _process_bgr_locked(
         self, frame_bgr: Any, source_jpeg: bytes | None = None
@@ -406,7 +436,7 @@ class FramePipeline:
             )
             return {
                 "connected": connected,
-                "fps": self.measured_fps,
+                "fps": self.measured_fps if connected else 0.0,
                 "total_frames": self.total_frames,
                 "source_width": self.source_width,
                 "source_height": self.source_height,

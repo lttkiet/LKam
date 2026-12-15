@@ -78,25 +78,31 @@ class TestPipeline(unittest.TestCase):
             self.skipTest("opencv not available")
         with tempfile.TemporaryDirectory() as tmp:
             cfg = AppConfig(enable_vcam=False, output_dir=Path(tmp))
-            settings = StreamSettings(
-                width=320,
-                height=240,
-                overlay_text="LKam LIVE overlay text 2026-12-15 12:00:00",
-                overlay_position="bottom-right",
-            )
-            pipeline = FramePipeline(cfg, settings)
             black = np.zeros((240, 320, 3), dtype=np.uint8)
             ok, buf = cv2.imencode(".jpg", black, [int(cv2.IMWRITE_JPEG_QUALITY), 95])
             self.assertTrue(ok)
-            out = pipeline.process_jpeg(buf.tobytes())
-            decoded = cv2.imdecode(np.frombuffer(out, dtype=np.uint8), cv2.IMREAD_COLOR)
-            self.assertIsNotNone(decoded)
-            self.assertGreater(int(decoded.max()), 180)
-            self.assertLess(int(decoded[0].max()), 25)
-            self.assertLess(int(decoded[-1].max()), 25)
-            self.assertLess(int(decoded[:, 0].max()), 25)
-            self.assertLess(int(decoded[:, -1].max()), 25)
-            pipeline.close()
+            for position in ("top-left", "top-right", "bottom-left", "bottom-right"):
+                settings = StreamSettings(
+                    width=320,
+                    height=240,
+                    overlay_text=(
+                        "LKam LIVE overlay text with spaces 2026-12-15 12:00:00 "
+                        "bottom right corner framing"
+                    ),
+                    overlay_position=position,
+                )
+                pipeline = FramePipeline(cfg, settings)
+                out = pipeline.process_jpeg(buf.tobytes())
+                decoded = cv2.imdecode(
+                    np.frombuffer(out, dtype=np.uint8), cv2.IMREAD_COLOR
+                )
+                self.assertIsNotNone(decoded)
+                self.assertGreater(int(decoded.max()), 180)
+                self.assertLess(int(decoded[0].max()), 25, position)
+                self.assertLess(int(decoded[-1].max()), 25, position)
+                self.assertLess(int(decoded[:, 0].max()), 25, position)
+                self.assertLess(int(decoded[:, -1].max()), 25, position)
+                pipeline.close()
 
 
 if __name__ == "__main__":

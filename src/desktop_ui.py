@@ -1042,7 +1042,8 @@ class MainWindow(QMainWindow):
                 "Phone source uses the Android app; local cameras capture directly."
             )
 
-        self.badge_fps.setText(f"{float(st.get('fps') or 0):.1f} FPS")
+        fps = float(st.get("fps") or 0.0)
+        self.badge_fps.setText(f"{fps:.1f} FPS")
 
         if not st.get("vcam_enabled"):
             self.badge_vcam.setText("Virtual Cam: Disabled")
@@ -1121,7 +1122,7 @@ class MainWindow(QMainWindow):
         self.lbl_tech.setText(
             f"Transport : {st.get('active_transport') or 'None'} {st.get('active_peer') or ''}\n"
             f"Codec     : {st.get('codec') or 'Idle'} | Decode: {float(st.get('decode_ms') or 0):.1f} ms\n"
-            f"Source    : {src} -> Output: {self.settings.width}x{self.settings.height}@{self.settings.fps}fps\n"
+            f"Source    : {src} -> Output: {self.settings.width}x{self.settings.height} | FPS: {fps:.1f} (target {self.settings.fps})\n"
             f"Bitrate   : {rx_mbps:.2f} Mbps | Total: {total_mb:.2f} MB | Frames: {st.get('total_frames', 0)}\n"
             f"Ports     : H.264 :{self.config.h264_port} | Ctrl :{self.config.control_port} | UDP :{self.config.discovery_port}"
         )
