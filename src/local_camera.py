@@ -16,6 +16,8 @@ except ImportError:  # pragma: no cover
     cv2 = None
 
 CameraSource = int | str
+_capture_open_lock = threading.Lock()
+_camera_in_use = threading.Event()
 
 
 def parse_camera_source(value: str) -> CameraSource:
@@ -45,14 +47,17 @@ def discover_local_cameras(max_devices: int = 5) -> list[dict]:
         return []
     devices: list[dict] = []
     for index in range(max_devices):
-        capture = _open_capture(index)
-        if capture is None:
-            continue
-        try:
-            if capture.isOpened():
-                devices.append({"source": index, "label": f"Camera {index}"})
-        finally:
-            capture.release()
+        with _capture_open_lock:
+            if _camera_in_use.is_set():
+                break
+            capture = _open_capture(index)
+            if capture is None:
+                continue
+            try:
+                if capture.isOpened():
+                    devices.append({"source": index, "label": f"Camera {index}"})
+            finally:
+                capture.release()
     return devices
 
 
@@ -92,18 +97,23 @@ class LocalCameraSource:
         with self._lock:
             if self._thread is not None and self._thread.is_alive():
                 raise RuntimeError("Previous local camera is still shutting down")
-            capture = _open_capture(source)
-            if capture is None or not capture.isOpened():
-                if capture is not None:
-                    capture.release()
-                self._error = f"Could not open camera source: {source}"
-                raise RuntimeError(self._error)
-            if width > 0:
-                capture.set(cv2.CAP_PROP_FRAME_WIDTH, width)
-            if height > 0:
-                capture.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
-            if fps > 0:
-                capture.set(cv2.CAP_PROP_FPS, fps)
+            with _capture_open_lock:
+                if _camera_in_use.is_set():
+                    self._error = "A local camera is already in use"
+                    raise RuntimeError(self._error)
+                capture = _open_capture(source)
+                if capture is None or not capture.isOpened():
+                    if capture is not None:
+                        capture.release()
+                    self._error = f"Could not open camera source: {source}"
+                    raise RuntimeError(self._error)
+                if width > 0:
+                    capture.set(cv2.CAP_PROP_FRAME_WIDTH, width)
+                if height > 0:
+                    capture.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
+                if fps > 0:
+                    capture.set(cv2.CAP_PROP_FPS, fps)
+                _camera_in_use.set()
             self._capture = capture
             self._source = source
             self._error = ""
@@ -145,6 +155,8 @@ class LocalCameraSource:
                 capture.release()
             except Exception:
                 pass
+            with _capture_open_lock:
+                _camera_in_use.clear()
             with self._lock:
                 if self._capture is capture:
                     self._capture = None

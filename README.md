@@ -2,6 +2,12 @@
 
 Turn any connected camera into a cross-platform virtual webcam on **Linux** and **Windows** — use a laptop webcam, USB webcam, camera/capture card, stream URL, or an Android phone camera over **USB (ADB)**, **Wi-Fi**, or **Bluetooth** (Linux desktop only). Every source passes through a middle processing layer for zooming, framing, overlays, and image adjustments before output to the virtual webcam.
 
+## Architecture
+
+- **Phone companion app (`android/`)**: Camo-style companion app that captures the phone camera with `Camera2`, encodes H.264 with `MediaCodec`, and transmits frames to the PC host over USB (`adb reverse`), Wi-Fi, or Bluetooth RFCOMM.
+- **PC host (`src/`)**: receives phone streams or captures a local camera source, passes frames through the shared processing middleware (zoom, pan, framing, overlays, color/effects), and outputs the result to the virtual webcam (with preview, snapshot, and recording).
+- **Output**: the processed stream is exposed as a virtual camera (`pyvirtualcam` / `v4l2loopback` on Linux, OBS Virtual Camera / Unity Capture on Windows) for Zoom, Meet, Discord, OBS, and other apps.
+
 ## Features
 
 - **Native Android App (`android/`)**:

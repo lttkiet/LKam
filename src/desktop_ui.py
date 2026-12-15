@@ -756,6 +756,9 @@ class MainWindow(QMainWindow):
         self._set_toast("Video source changed")
 
     def _refresh_camera_sources(self) -> None:
+        if self.server.local_camera_active():
+            self._set_toast("Stop the camera before refreshing sources")
+            return
         self.btn_source_refresh.setEnabled(False)
         self.lbl_source_info.setText("Scanning local cameras...")
 
@@ -768,6 +771,18 @@ class MainWindow(QMainWindow):
     def _set_camera_sources(self, devices: list) -> None:
         self.btn_source_refresh.setEnabled(True)
         current = self._selected_source()
+        if current.get("type") == "local" and not any(
+            device.get("source") == current.get("source") for device in devices
+        ):
+            devices = [
+                *devices,
+                {
+                    "source": current.get("source"),
+                    "label": f"Camera {current.get('source')}",
+                },
+            ]
+        if self.server.local_camera_active() and not devices:
+            return
         self._syncing_ui = True
         try:
             self.cmb_source.clear()
