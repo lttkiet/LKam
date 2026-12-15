@@ -205,6 +205,11 @@ class H264Receiver:
             self._client_threads.add(thread)
         thread.start()
 
+    @property
+    def control_clients(self) -> int:
+        with self._ctrl_lock:
+            return len(self._ctrl_clients)
+
     def _sync_active_stats_locked(self) -> None:
         self.active_clients = len(self._active_connections)
         if not self._active_connections:

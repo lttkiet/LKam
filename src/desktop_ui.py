@@ -138,8 +138,8 @@ class PreviewLabel(QLabel):
 
     def __init__(self, settings: StreamSettings) -> None:
         super().__init__(
-            "No Phone Connected\n\n"
-            "Connect via USB (ADB), switch to Wi-Fi discovery, or pair over Bluetooth,\n"
+            "No active video source\n\n"
+            "Choose a local camera, custom URL, or optional Phone (Android app) source,\n"
             "then click Start Stream."
         )
         self.settings = settings
@@ -159,6 +159,10 @@ class PreviewLabel(QLabel):
     def set_frame_pixmap(self, pixmap: QPixmap) -> None:
         self._pixmap = pixmap
         self._render_scaled()
+
+    def set_idle_text(self, text: str) -> None:
+        if self._pixmap is None or self._pixmap.isNull():
+            self.setText(text)
 
     def _render_scaled(self) -> None:
         if self._pixmap is None or self._pixmap.isNull():
@@ -239,6 +243,8 @@ class MainWindow(QMainWindow):
         self.server = server
         self._syncing_ui = False
         self._stream_button_state: bool | None = None
+        self._adb_has_devices = False
+        self._discovered_camera_labels: list[str] = []
         self._frame_lock = threading.Lock()
         self._pending_frame: tuple[bytes, int, int] | None = None
         self._frame_signal_pending = False
@@ -261,6 +267,9 @@ class MainWindow(QMainWindow):
         self._status_timer = QTimer(self)
         self._status_timer.timeout.connect(self._refresh_status)
         self._status_timer.start(750)
+        self._adb_timer = QTimer(self)
+        self._adb_timer.timeout.connect(self._refresh_adb_devices)
+        self._adb_timer.start(5000)
         self._refresh_adb_devices()
         self._refresh_camera_sources()
         if initial_camera is not None:
@@ -286,7 +295,7 @@ class MainWindow(QMainWindow):
         header.addWidget(title)
         header.addStretch()
 
-        self.badge_stream = QLabel("Waiting for phone")
+        self.badge_stream = QLabel("No active source")
         self.badge_stream.setObjectName("Badge")
         self.badge_fps = QLabel("0.0 FPS")
         self.badge_fps.setObjectName("Badge")
@@ -375,7 +384,7 @@ class MainWindow(QMainWindow):
 
         row = QHBoxLayout()
         self.cmb_source = QComboBox()
-        self.cmb_source.addItem("Phone (Android app)", {"type": "phone"})
+        self.cmb_source.addItem("Phone (Android app, optional)", {"type": "phone"})
         self.cmb_source.addItem("Custom camera / URL", {"type": "custom"})
         self.cmb_source.currentIndexChanged.connect(self._on_source_changed)
         self.btn_source_refresh = QPushButton("Refresh Cameras")
@@ -392,7 +401,7 @@ class MainWindow(QMainWindow):
         lay.addWidget(self.txt_custom_source)
 
         self.lbl_source_info = QLabel(
-            "Phone source uses the Android app; local cameras capture directly."
+            "Local cameras work without a phone; Phone (Android app) is optional."
         )
         self.lbl_source_info.setObjectName("Muted")
         self.lbl_source_info.setWordWrap(True)
@@ -405,7 +414,7 @@ class MainWindow(QMainWindow):
         lay.setContentsMargins(14, 14, 14, 14)
         lay.setSpacing(8)
 
-        t = QLabel("Connect Phone")
+        t = QLabel("Connect Phone (optional)")
         t.setObjectName("SectionTitle")
         lay.addWidget(t)
 
@@ -786,7 +795,7 @@ class MainWindow(QMainWindow):
         self._syncing_ui = True
         try:
             self.cmb_source.clear()
-            self.cmb_source.addItem("Phone (Android app)", {"type": "phone"})
+            self.cmb_source.addItem("Phone (Android app, optional)", {"type": "phone"})
             for device in devices:
                 source = device.get("source")
                 label = device.get("label") or f"Camera {source}"
@@ -811,7 +820,28 @@ class MainWindow(QMainWindow):
             self._update_custom_source_enabled()
         finally:
             self._syncing_ui = False
+        self._discovered_camera_labels = [
+            str(device.get("label") or f"Camera {device.get('source')}")
+            for device in devices
+        ]
+        self._refresh_preview_idle_text()
         self._update_stream_button()
+
+    def _refresh_preview_idle_text(self) -> None:
+        if self._discovered_camera_labels:
+            cameras = ", ".join(self._discovered_camera_labels)
+            self.preview.set_idle_text(
+                "No active video source\n\n"
+                f"Local cameras detected: {cameras}\n"
+                "Select a source under Video Source and click Start Stream.\n"
+                "Phone app is optional."
+            )
+        else:
+            self.preview.set_idle_text(
+                "No active video source\n\n"
+                "Choose a local camera, custom URL, or optional Phone (Android app) source,\n"
+                "then click Start Stream."
+            )
 
     def _set_custom_source(self, value: str) -> None:
         self._syncing_ui = True
@@ -950,6 +980,7 @@ class MainWindow(QMainWindow):
         self._sync_controls_from_settings()
 
     def _set_adb_devices(self, text: str) -> None:
+        self._adb_has_devices = text.startswith("USB Devices:")
         self.lbl_adb_devices.setText(text)
 
     def _set_toast(self, text: str) -> None:
@@ -1029,8 +1060,14 @@ class MainWindow(QMainWindow):
         elif connected:
             self.badge_stream.setText("Phone Connected")
             self.badge_stream.setStyleSheet("color: #22c55e; border-color: #22c55e;")
+        elif int(st.get("control_clients") or 0) > 0:
+            self.badge_stream.setText("Phone ready (idle)")
+            self.badge_stream.setStyleSheet("color: #f59e0b; border-color: #f59e0b;")
+        elif self._adb_has_devices:
+            self.badge_stream.setText("Android detected (ADB)")
+            self.badge_stream.setStyleSheet("color: #f59e0b; border-color: #f59e0b;")
         else:
-            self.badge_stream.setText("Waiting for phone")
+            self.badge_stream.setText("No active source")
             self.badge_stream.setStyleSheet("")
 
         if local_error:
@@ -1039,7 +1076,7 @@ class MainWindow(QMainWindow):
             self.lbl_source_info.setText(f"Local camera active: {local_source}")
         else:
             self.lbl_source_info.setText(
-                "Phone source uses the Android app; local cameras capture directly."
+                "Local cameras work without a phone; Phone (Android app) is optional."
             )
 
         fps = float(st.get("fps") or 0.0)

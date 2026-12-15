@@ -98,6 +98,9 @@ class WebcamServer:
         status.update(
             {
                 "phone_clients": native_clients,
+                "control_clients": self._h264_receiver.control_clients
+                if self._h264_receiver
+                else 0,
                 "native_clients": native_clients,
                 "active_transport": active_transport,
                 "active_peer": active_peer,
