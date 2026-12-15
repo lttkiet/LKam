@@ -1,6 +1,6 @@
 import unittest
 
-from src.adb import build_scrcpy_camera_cmd, parse_adb_devices
+from src.adb import parse_adb_devices
 
 
 class TestAdb(unittest.TestCase):
@@ -18,30 +18,6 @@ class TestAdb(unittest.TestCase):
         self.assertEqual(devices[0].model, "Pixel_7")
         self.assertEqual(devices[0].product, "panther")
         self.assertEqual(devices[1].state, "offline")
-
-    def test_build_scrcpy_camera_cmd(self):
-        cmd = build_scrcpy_camera_cmd(
-            "scrcpy",
-            facing="front",
-            size="1920x1080",
-            fps=30,
-            v4l2_sink="/dev/video2",
-            serial="ABC123",
-        )
-        self.assertEqual(
-            cmd,
-            [
-                "scrcpy",
-                "--video-source=camera",
-                "--camera-facing=front",
-                "--camera-size=1920x1080",
-                "--camera-fps=30",
-                "--no-audio",
-                "-s",
-                "ABC123",
-                "--v4l2-sink=/dev/video2",
-            ],
-        )
 
 
 if __name__ == "__main__":

@@ -43,9 +43,13 @@ class DiscoveryService:
         sock.bind(("0.0.0.0", self.discovery_port))
         sock.settimeout(0.5)
         self._sock = sock
-        self._thread = threading.Thread(target=self._serve_loop, name="UdpDiscovery", daemon=True)
+        self._thread = threading.Thread(
+            target=self._serve_loop, name="UdpDiscovery", daemon=True
+        )
         self._thread.start()
-        self._announce_thread = threading.Thread(target=self._announce_loop, name="UdpAnnounce", daemon=True)
+        self._announce_thread = threading.Thread(
+            target=self._announce_loop, name="UdpAnnounce", daemon=True
+        )
         self._announce_thread.start()
 
     def stop(self) -> None:
@@ -66,7 +70,9 @@ class DiscoveryService:
         """Return recently seen Wi-Fi phones (seen within the last 15 seconds)."""
         now = time.monotonic()
         with self._lock:
-            stale = [ip for ip, info in self._phones.items() if now - info["seen_at"] > 15.0]
+            stale = [
+                ip for ip, info in self._phones.items() if now - info["seen_at"] > 15.0
+            ]
             for ip in stale:
                 del self._phones[ip]
             return [
@@ -81,11 +87,13 @@ class DiscoveryService:
 
     def approve_phone(self, ip: str) -> bool:
         """Desktop user confirms a Wi-Fi phone and sends a connect invite to it."""
+        if not self.send_connect_invite(ip):
+            return False
         with self._lock:
             self._approved_ips.add(ip)
             if ip in self._phones:
                 self._phones[ip]["pending_confirm"] = False
-        return self.send_connect_invite(ip)
+        return True
 
     def decline_phone(self, ip: str) -> None:
         with self._lock:
@@ -135,7 +143,10 @@ class DiscoveryService:
             if self._sock is None:
                 break
             try:
-                self._sock.sendto(self._build_reply("android-webcam-beacon"), ("255.255.255.255", PHONE_LISTEN_PORT))
+                self._sock.sendto(
+                    self._build_reply("android-webcam-beacon"),
+                    ("255.255.255.255", PHONE_LISTEN_PORT),
+                )
             except OSError:
                 pass
 
@@ -151,7 +162,11 @@ class DiscoveryService:
             text = data.decode("utf-8", errors="ignore").strip()
             if data.startswith(DISCOVER_QUERY):
                 parts = text.split(":", 1)
-                phone_name = parts[1].strip() if len(parts) > 1 and parts[1].strip() else "Android Phone"
+                phone_name = (
+                    parts[1].strip()
+                    if len(parts) > 1 and parts[1].strip()
+                    else "Android Phone"
+                )
                 with self._lock:
                     self._phones[addr[0]] = {
                         "ip": addr[0],

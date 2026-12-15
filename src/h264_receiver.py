@@ -15,6 +15,22 @@ except ImportError:  # pragma: no cover
 
 from .pipeline import FramePipeline
 
+H264_IDLE_TIMEOUT = 5.0
+
+
+def _decode_error_types() -> tuple[type[BaseException], ...]:
+    if av is None:
+        return (Exception,)
+    candidates = [getattr(av, "FFmpegError", None), getattr(av, "AVError", None)]
+    error_module = getattr(av, "error", None)
+    if error_module is not None:
+        candidates.append(getattr(error_module, "FFmpegError", None))
+    types = tuple(dict.fromkeys(c for c in candidates if isinstance(c, type)))
+    return types or (Exception,)
+
+
+_AV_DECODE_ERRORS = _decode_error_types()
+
 
 class H264Receiver:
     """Listens on TCP `port` and Bluetooth RFCOMM `bt_channel` for H.264 frames, plus `control_port`."""
@@ -30,12 +46,14 @@ class H264Receiver:
         initial_settings: dict | None = None,
         bt_channel: int = 4,
         enable_bluetooth: bool = True,
+        is_client_allowed: Callable[[str], bool] | None = None,
     ) -> None:
         self.host = host
         self.port = port
         self.control_port = control_port
         self.bt_channel = bt_channel
         self.enable_bluetooth = enable_bluetooth
+        self.is_client_allowed = is_client_allowed
         self.pipeline = pipeline
         self.on_preview_jpeg = on_preview_jpeg
         self.on_remote_patch = on_remote_patch
@@ -58,6 +76,10 @@ class H264Receiver:
         self._bt_thread: threading.Thread | None = None
         self._ctrl_lock = threading.Lock()
         self._ctrl_clients: set[socket.socket] = set()
+        self._state_lock = threading.Lock()
+        self._active_connections: dict[socket.socket, tuple[str, str]] = {}
+        self._client_socks: set[socket.socket] = set()
+        self._client_threads: set[threading.Thread] = set()
 
     def start(self) -> None:
         if av is None:
@@ -71,7 +93,9 @@ class H264Receiver:
         self._server_sock.bind((self.host, self.port))
         self._server_sock.listen(2)
         self._server_sock.settimeout(0.5)
-        self._thread = threading.Thread(target=self._accept_loop, name="H264Accept", daemon=True)
+        self._thread = threading.Thread(
+            target=self._accept_loop, name="H264Accept", daemon=True
+        )
         self._thread.start()
 
         self._ctrl_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -79,7 +103,9 @@ class H264Receiver:
         self._ctrl_sock.bind((self.host, self.control_port))
         self._ctrl_sock.listen(4)
         self._ctrl_sock.settimeout(0.5)
-        self._ctrl_thread = threading.Thread(target=self._ctrl_accept_loop, name="CtrlAccept", daemon=True)
+        self._ctrl_thread = threading.Thread(
+            target=self._ctrl_accept_loop, name="CtrlAccept", daemon=True
+        )
         self._ctrl_thread.start()
 
         self._start_bluetooth()
@@ -91,14 +117,18 @@ class H264Receiver:
             self.bt_error = "Bluetooth RFCOMM not supported by Python socket on this OS"
             return
         try:
-            bt_sock = socket.socket(socket.AF_BLUETOOTH, socket.SOCK_STREAM, socket.BTPROTO_RFCOMM)
+            bt_sock = socket.socket(
+                socket.AF_BLUETOOTH, socket.SOCK_STREAM, socket.BTPROTO_RFCOMM
+            )
             bt_sock.bind(("00:00:00:00:00:00", self.bt_channel))
             bt_sock.listen(1)
             bt_sock.settimeout(0.5)
             self._bt_sock = bt_sock
             self.bt_active = True
             self.bt_error = ""
-            self._bt_thread = threading.Thread(target=self._bt_accept_loop, name="BTAccept", daemon=True)
+            self._bt_thread = threading.Thread(
+                target=self._bt_accept_loop, name="BTAccept", daemon=True
+            )
             self._bt_thread.start()
         except OSError as exc:
             self.bt_active = False
@@ -116,6 +146,15 @@ class H264Receiver:
         self._ctrl_sock = None
         self._bt_sock = None
         self.bt_active = False
+
+        with self._state_lock:
+            client_socks = list(self._client_socks)
+            client_threads = list(self._client_threads)
+        for c in client_socks:
+            try:
+                c.close()
+            except OSError:
+                pass
         with self._ctrl_lock:
             for c in list(self._ctrl_clients):
                 try:
@@ -123,12 +162,60 @@ class H264Receiver:
                 except OSError:
                     pass
             self._ctrl_clients.clear()
+
         for t in (self._thread, self._ctrl_thread, self._bt_thread):
             if t is not None:
+                t.join(timeout=2.0)
+        for t in client_threads:
+            if t is not threading.current_thread():
                 t.join(timeout=2.0)
         self._thread = None
         self._ctrl_thread = None
         self._bt_thread = None
+        with self._state_lock:
+            self._client_socks.clear()
+            self._client_threads.clear()
+            self._active_connections.clear()
+            self._sync_active_stats_locked()
+
+    def _peer_allowed(self, ip: str) -> bool:
+        if self.is_client_allowed is None:
+            return True
+        return bool(self.is_client_allowed(ip))
+
+    def _spawn_client(
+        self, conn: socket.socket, target: Callable[..., None], args: tuple, name: str
+    ) -> None:
+        def run() -> None:
+            try:
+                target(*args)
+            finally:
+                with self._state_lock:
+                    self._client_threads.discard(threading.current_thread())
+
+        thread = threading.Thread(target=run, name=name, daemon=True)
+        with self._state_lock:
+            if self._stop_event.is_set():
+                try:
+                    conn.close()
+                except OSError:
+                    pass
+                return
+            self._client_socks.add(conn)
+            self._client_threads.add(thread)
+        thread.start()
+
+    def _sync_active_stats_locked(self) -> None:
+        self.active_clients = len(self._active_connections)
+        if not self._active_connections:
+            self.active_transport = ""
+            self.active_peer = ""
+            self.rx_kbps = 0.0
+            self.decode_ms = 0.0
+            return
+        transport, peer = next(reversed(self._active_connections.values()))
+        self.active_transport = transport
+        self.active_peer = peer
 
     def send_settings(self, settings_dict: dict) -> None:
         """Broadcast updated settings as a JSON line to connected native Android clients."""
@@ -151,13 +238,19 @@ class H264Receiver:
     def _ctrl_accept_loop(self) -> None:
         while not self._stop_event.is_set() and self._ctrl_sock is not None:
             try:
-                conn, _addr = self._ctrl_sock.accept()
+                conn, addr = self._ctrl_sock.accept()
             except socket.timeout:
                 continue
             except OSError:
                 break
-            t = threading.Thread(target=self._handle_ctrl_client, args=(conn,), name="CtrlClient", daemon=True)
-            t.start()
+            peer_ip = str(addr[0]) if isinstance(addr, tuple) and addr else str(addr)
+            if not self._peer_allowed(peer_ip):
+                try:
+                    conn.close()
+                except OSError:
+                    pass
+                continue
+            self._spawn_client(conn, self._handle_ctrl_client, (conn,), "CtrlClient")
 
     def _handle_ctrl_client(self, conn: socket.socket) -> None:
         conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
@@ -166,7 +259,9 @@ class H264Receiver:
             self._ctrl_clients.add(conn)
             if self._latest_settings:
                 try:
-                    conn.sendall((json.dumps(self._latest_settings) + "\n").encode("utf-8"))
+                    conn.sendall(
+                        (json.dumps(self._latest_settings) + "\n").encode("utf-8")
+                    )
                 except OSError:
                     pass
 
@@ -196,6 +291,8 @@ class H264Receiver:
         finally:
             with self._ctrl_lock:
                 self._ctrl_clients.discard(conn)
+            with self._state_lock:
+                self._client_socks.discard(conn)
             try:
                 conn.close()
             except OSError:
@@ -204,15 +301,21 @@ class H264Receiver:
     def _accept_loop(self) -> None:
         while not self._stop_event.is_set() and self._server_sock is not None:
             try:
-                conn, _addr = self._server_sock.accept()
+                conn, addr = self._server_sock.accept()
             except socket.timeout:
                 continue
             except OSError:
                 break
-            t = threading.Thread(
-                target=self._handle_h264_socket, args=(conn, True), name="H264Client", daemon=True
+            peer_ip = str(addr[0]) if isinstance(addr, tuple) and addr else str(addr)
+            if not self._peer_allowed(peer_ip):
+                try:
+                    conn.close()
+                except OSError:
+                    pass
+                continue
+            self._spawn_client(
+                conn, self._handle_h264_socket, (conn, True), "H264Client"
             )
-            t.start()
 
     def _bt_accept_loop(self) -> None:
         while not self._stop_event.is_set() and self._bt_sock is not None:
@@ -222,42 +325,57 @@ class H264Receiver:
                 continue
             except OSError:
                 break
-            t = threading.Thread(
-                target=self._handle_h264_socket, args=(conn, False), name="BTH264Client", daemon=True
+            self._spawn_client(
+                conn, self._handle_h264_socket, (conn, False), "BTH264Client"
             )
-            t.start()
 
     def _handle_h264_socket(self, conn: socket.socket, is_tcp: bool) -> None:
-        self.active_clients += 1
-        self.active_transport = "TCP" if is_tcp else "Bluetooth"
+        transport = "TCP" if is_tcp else "Bluetooth"
         try:
-            peer = conn.getpeername()
-            self.active_peer = str(peer[0]) if isinstance(peer, tuple) and peer else str(peer)
+            peer_raw = conn.getpeername()
+            peer = (
+                str(peer_raw[0])
+                if isinstance(peer_raw, tuple) and peer_raw
+                else str(peer_raw)
+            )
         except OSError:
-            self.active_peer = ""
+            peer = ""
+        with self._state_lock:
+            self._active_connections[conn] = (transport, peer)
+            self._sync_active_stats_locked()
         try:
             if is_tcp:
                 conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-            conn.settimeout(2.0)
+                try:
+                    conn.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+                except OSError:
+                    pass
+            conn.settimeout(min(2.0, H264_IDLE_TIMEOUT))
             codec = av.CodecContext.create("h264", "r")
             codec.thread_type = "AUTO"
             win_bytes = 0
             win_start = time.monotonic()
+            last_data = time.monotonic()
 
             while not self._stop_event.is_set():
                 try:
                     data = conn.recv(65536)
                 except socket.timeout:
+                    if time.monotonic() - last_data > H264_IDLE_TIMEOUT:
+                        break
                     continue
                 if not data:
                     break
+                last_data = time.monotonic()
                 nbytes = len(data)
-                self.total_bytes += nbytes
+                with self._state_lock:
+                    self.total_bytes += nbytes
                 win_bytes += nbytes
                 now = time.monotonic()
                 elapsed = now - win_start
                 if elapsed >= 1.0:
-                    self.rx_kbps = round((win_bytes * 8.0) / (elapsed * 1000.0), 1)
+                    with self._state_lock:
+                        self.rx_kbps = round((win_bytes * 8.0) / (elapsed * 1000.0), 1)
                     win_bytes = 0
                     win_start = now
 
@@ -265,23 +383,22 @@ class H264Receiver:
                     t0 = time.monotonic()
                     try:
                         frames = codec.decode(packet)
-                    except av.AVError:
+                    except _AV_DECODE_ERRORS:
                         continue
                     for frame in frames:
                         bgr = frame.to_ndarray(format="bgr24")
                         preview_jpeg = self.pipeline.process_bgr(bgr)
-                        self.decode_ms = round((time.monotonic() - t0) * 1000.0, 1)
+                        with self._state_lock:
+                            self.decode_ms = round((time.monotonic() - t0) * 1000.0, 1)
                         if self.on_preview_jpeg is not None and preview_jpeg:
                             self.on_preview_jpeg(preview_jpeg)
         except OSError:
             pass
         finally:
-            self.active_clients = max(0, self.active_clients - 1)
-            if self.active_clients == 0:
-                self.active_transport = ""
-                self.active_peer = ""
-                self.rx_kbps = 0.0
-                self.decode_ms = 0.0
+            with self._state_lock:
+                self._active_connections.pop(conn, None)
+                self._client_socks.discard(conn)
+                self._sync_active_stats_locked()
             try:
                 conn.close()
             except OSError:

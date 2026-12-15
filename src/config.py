@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Literal
@@ -34,7 +35,9 @@ class AppConfig:
     fps: int = 30
     enable_vcam: bool = True
     vcam_device: str | None = None
-    output_dir: Path = field(default_factory=lambda: Path.home() / "Videos" / "AndroidWebcam")
+    output_dir: Path = field(
+        default_factory=lambda: Path.home() / "Videos" / "AndroidWebcam"
+    )
 
 
 @dataclass
@@ -60,15 +63,35 @@ class StreamSettings:
     grayscale: bool = False
     streaming: bool = False
 
+    def __post_init__(self) -> None:
+        self._lock = threading.RLock()
+
     def update(self, patch: dict) -> dict:
         """Apply validated partial updates and return the updated dict."""
-        if "width" in patch and isinstance(patch["width"], int) and 160 <= patch["width"] <= 3840:
+        with self._lock:
+            self._apply_patch(patch)
+            return self.to_dict()
+
+    def _apply_patch(self, patch: dict) -> None:
+        if (
+            "width" in patch
+            and isinstance(patch["width"], int)
+            and 160 <= patch["width"] <= 3840
+        ):
             self.width = patch["width"]
-        if "height" in patch and isinstance(patch["height"], int) and 120 <= patch["height"] <= 2160:
+        if (
+            "height" in patch
+            and isinstance(patch["height"], int)
+            and 120 <= patch["height"] <= 2160
+        ):
             self.height = patch["height"]
         if "fps" in patch and isinstance(patch["fps"], int) and 5 <= patch["fps"] <= 60:
             self.fps = patch["fps"]
-        if "quality" in patch and isinstance(patch["quality"], int) and 10 <= patch["quality"] <= 100:
+        if (
+            "quality" in patch
+            and isinstance(patch["quality"], int)
+            and 10 <= patch["quality"] <= 100
+        ):
             self.quality = patch["quality"]
         if "facing" in patch and patch["facing"] in VALID_FACINGS:
             self.facing = patch["facing"]
@@ -98,7 +121,7 @@ class StreamSettings:
             self.grayscale = patch["grayscale"]
         if "streaming" in patch and isinstance(patch["streaming"], bool):
             self.streaming = patch["streaming"]
-        return self.to_dict()
 
     def to_dict(self) -> dict:
-        return asdict(self)
+        with self._lock:
+            return asdict(self)

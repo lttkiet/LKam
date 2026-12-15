@@ -26,6 +26,8 @@ except ImportError:  # pragma: no cover - handled gracefully at runtime
 class FramePipeline:
     """Thread-safe frame processor feeding virtual camera, preview, snapshots, and MP4 recording."""
 
+    VCAM_RETRY_SECONDS = 5.0
+
     def __init__(self, config: AppConfig, settings: StreamSettings) -> None:
         self.config = config
         self.settings = settings
@@ -43,6 +45,8 @@ class FramePipeline:
 
         self._vcam: Any = None
         self._vcam_size: tuple[int, int, int] | None = None
+        self._vcam_failed_spec: tuple[int, int, int] | None = None
+        self._vcam_retry_at: float = 0.0
         self.vcam_active: bool = False
         self.vcam_device_name: str = ""
         self.vcam_error: str = ""
@@ -56,6 +60,7 @@ class FramePipeline:
     def _ensure_vcam(self, width: int, height: int, fps: int) -> None:
         if not self.config.enable_vcam:
             self._close_vcam()
+            self._vcam_failed_spec = None
             return
         if pyvirtualcam is None:
             self.vcam_active = False
@@ -66,7 +71,12 @@ class FramePipeline:
         if self._vcam is not None and self._vcam_size == target_spec:
             return
 
-        self._close_vcam()
+        if self._vcam is not None:
+            self._close_vcam()
+        now = time.monotonic()
+        if self._vcam_failed_spec == target_spec and now < self._vcam_retry_at:
+            return
+
         kwargs: dict[str, Any] = {
             "width": width,
             "height": height,
@@ -79,6 +89,8 @@ class FramePipeline:
         try:
             self._vcam = pyvirtualcam.Camera(**kwargs)
             self._vcam_size = target_spec
+            self._vcam_failed_spec = None
+            self._vcam_retry_at = 0.0
             self.vcam_active = True
             self.vcam_device_name = getattr(self._vcam, "device", "Virtual Camera")
             self.vcam_error = ""
@@ -88,6 +100,8 @@ class FramePipeline:
             self.vcam_active = False
             self.vcam_device_name = ""
             self.vcam_error = str(exc)
+            self._vcam_failed_spec = target_spec
+            self._vcam_retry_at = now + self.VCAM_RETRY_SECONDS
 
     def _close_vcam(self) -> None:
         if self._vcam is not None:
@@ -119,8 +133,12 @@ class FramePipeline:
             zh, zw = frame_bgr.shape[:2]
             crop_w = max(2, int(round(zw / self.settings.zoom)))
             crop_h = max(2, int(round(zh / self.settings.zoom)))
-            x1 = max(0, min(zw - crop_w, int(round((zw - crop_w) * self.settings.zoom_x))))
-            y1 = max(0, min(zh - crop_h, int(round((zh - crop_h) * self.settings.zoom_y))))
+            x1 = max(
+                0, min(zw - crop_w, int(round((zw - crop_w) * self.settings.zoom_x)))
+            )
+            y1 = max(
+                0, min(zh - crop_h, int(round((zh - crop_h) * self.settings.zoom_y)))
+            )
             frame_bgr = frame_bgr[y1 : y1 + crop_h, x1 : x1 + crop_w]
 
         if self.settings.brightness != 0 or abs(self.settings.contrast - 1.0) > 0.01:
@@ -139,7 +157,11 @@ class FramePipeline:
         if self.settings.sharpness > 0.01:
             blurred = cv2.GaussianBlur(frame_bgr, (0, 0), sigmaX=1.5)
             frame_bgr = cv2.addWeighted(
-                frame_bgr, 1.0 + self.settings.sharpness, blurred, -self.settings.sharpness, 0
+                frame_bgr,
+                1.0 + self.settings.sharpness,
+                blurred,
+                -self.settings.sharpness,
+                0,
             )
 
         h, w = frame_bgr.shape[:2]
@@ -148,7 +170,9 @@ class FramePipeline:
             scale = min(target_w / w, target_h / h)
             new_w = max(1, int(round(w * scale)))
             new_h = max(1, int(round(h * scale)))
-            resized = cv2.resize(frame_bgr, (new_w, new_h), interpolation=cv2.INTER_LINEAR)
+            resized = cv2.resize(
+                frame_bgr, (new_w, new_h), interpolation=cv2.INTER_LINEAR
+            )
             if (new_w, new_h) == (target_w, target_h):
                 return resized
             canvas = np.zeros((target_h, target_w, 3), dtype=np.uint8)
@@ -169,7 +193,9 @@ class FramePipeline:
             self._fps_window_start = now
             self._fps_window_frames = 0
 
-    def _process_bgr_locked(self, frame_bgr: Any, source_jpeg: bytes | None = None) -> bytes:
+    def _process_bgr_locked(
+        self, frame_bgr: Any, source_jpeg: bytes | None = None
+    ) -> bytes:
         sh, sw = frame_bgr.shape[:2]
         self.source_width = int(sw)
         self.source_height = int(sh)
@@ -186,6 +212,8 @@ class FramePipeline:
             except Exception as exc:
                 self.vcam_error = str(exc)
                 self._close_vcam()
+                self._vcam_failed_spec = (w, h, self.settings.fps)
+                self._vcam_retry_at = time.monotonic() + self.VCAM_RETRY_SECONDS
 
         if self.on_rgb_frame is not None:
             if frame_rgb is None:
@@ -206,7 +234,9 @@ class FramePipeline:
         )
         if needs_reencode:
             ok, encoded = cv2.imencode(
-                ".jpg", frame_bgr, [int(cv2.IMWRITE_JPEG_QUALITY), self.settings.quality]
+                ".jpg",
+                frame_bgr,
+                [int(cv2.IMWRITE_JPEG_QUALITY), self.settings.quality],
             )
             out_jpeg = encoded.tobytes() if ok else (source_jpeg or b"")
         else:
@@ -243,10 +273,7 @@ class FramePipeline:
         with self._lock:
             self._record_frame_timing()
 
-            needs_transform = self._has_image_adjustments()
-            if cv2 is None or np is None or (
-                not self.config.enable_vcam and not self.is_recording and not needs_transform
-            ):
+            if cv2 is None or np is None:
                 self.latest_jpeg = jpeg_bytes
                 return jpeg_bytes
 
@@ -330,7 +357,9 @@ class FramePipeline:
                 "vcam_device": self.vcam_device_name,
                 "vcam_error": self.vcam_error,
                 "is_recording": self.is_recording,
-                "recording_file": str(self.recording_path) if self.recording_path else "",
+                "recording_file": str(self.recording_path)
+                if self.recording_path
+                else "",
                 "recording_duration": rec_duration,
                 "output_dir": str(self.config.output_dir),
                 "settings": self.settings.to_dict(),

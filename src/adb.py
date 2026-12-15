@@ -33,7 +33,9 @@ def find_adb() -> str | None:
     if os.name == "nt":
         local_app_data = os.environ.get("LOCALAPPDATA", "")
         if local_app_data:
-            candidates.append(Path(local_app_data) / "Android" / "Sdk" / "platform-tools" / "adb.exe")
+            candidates.append(
+                Path(local_app_data) / "Android" / "Sdk" / "platform-tools" / "adb.exe"
+            )
         candidates.append(Path("C:/Android/platform-tools/adb.exe"))
     else:
         candidates.extend(
@@ -80,7 +82,9 @@ def parse_adb_devices(output: str) -> list[AdbDevice]:
     return devices
 
 
-def _run_adb(args: list[str], serial: str | None = None, timeout: float = 8.0) -> tuple[bool, str]:
+def _run_adb(
+    args: list[str], serial: str | None = None, timeout: float = 8.0
+) -> tuple[bool, str]:
     adb_bin = find_adb()
     if not adb_bin:
         return False, "adb not found in PATH or standard Android SDK locations"
@@ -133,27 +137,3 @@ def launch_native_app(serial: str | None = None) -> tuple[bool, str]:
         ["shell", "am", "start", "-n", "com.lkultility.androidwebcam/.MainActivity"],
         serial=serial,
     )
-
-
-def build_scrcpy_camera_cmd(
-    scrcpy_bin: str,
-    facing: str = "back",
-    size: str = "1280x720",
-    fps: int = 30,
-    v4l2_sink: str | None = None,
-    serial: str | None = None,
-) -> list[str]:
-    """Build a `scrcpy` command for direct USB camera streaming (scrcpy >= 2.2)."""
-    cmd = [
-        scrcpy_bin,
-        "--video-source=camera",
-        f"--camera-facing={facing}",
-        f"--camera-size={size}",
-        f"--camera-fps={fps}",
-        "--no-audio",
-    ]
-    if serial:
-        cmd.extend(["-s", serial])
-    if v4l2_sink:
-        cmd.append(f"--v4l2-sink={v4l2_sink}")
-    return cmd

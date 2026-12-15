@@ -4,12 +4,21 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
 
-PYINSTALLER="$SCRIPT_DIR/.venv/bin/pyinstaller"
-if [[ ! -x "$PYINSTALLER" ]]; then
+PYINSTALLER=""
+for candidate in \
+  "$SCRIPT_DIR/.venv/bin/pyinstaller" \
+  "$SCRIPT_DIR/.venv/Scripts/pyinstaller.exe" \
+  "$SCRIPT_DIR/.venv/Scripts/pyinstaller"; do
+  if [[ -x "$candidate" ]]; then
+    PYINSTALLER="$candidate"
+    break
+  fi
+done
+if [[ -z "$PYINSTALLER" ]]; then
   PYINSTALLER="$(command -v pyinstaller || true)"
 fi
 if [[ -z "$PYINSTALLER" ]]; then
-  echo "pyinstaller not found. Install it in .venv first: .venv/bin/pip install pyinstaller" >&2
+  echo "pyinstaller not found. Install it in .venv first: pip install pyinstaller" >&2
   exit 1
 fi
 
@@ -24,4 +33,9 @@ fi
   --collect-all av \
   run.py
 
-echo "Built executable: $SCRIPT_DIR/dist/android-webcam"
+OUTPUT="$SCRIPT_DIR/dist/android-webcam"
+if [[ "${OS:-}" == "Windows_NT" ]]; then
+  OUTPUT="$OUTPUT.exe"
+fi
+
+echo "Built executable: $OUTPUT"

@@ -60,6 +60,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.json.JSONObject;
 
@@ -108,6 +109,8 @@ public class MainActivity extends Activity {
     private Thread drainThread;
     private final AtomicBoolean controlRunning = new AtomicBoolean(false);
     private Thread controlThread;
+    private final Object controlLock = new Object();
+    private final AtomicInteger controlGeneration = new AtomicInteger(0);
     private volatile Socket controlSocket;
     private volatile OutputStream controlOut;
     private final AtomicBoolean wifiListenerRunning = new AtomicBoolean(false);
@@ -117,6 +120,7 @@ public class MainActivity extends Activity {
 
     private volatile boolean switchingCamera = false;
     private volatile boolean resumeStreamAfterOpen = false;
+    private volatile boolean paused = false;
     private boolean useFront = false;
     private boolean torchOn = false;
     private int resIndex = 1; // 0=360p, 1=480p, 2=720p, 3=1080p
@@ -146,9 +150,16 @@ public class MainActivity extends Activity {
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
-        if (requestCode == REQ_CAMERA && grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+        boolean granted = grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED;
+        if (requestCode == REQ_CAMERA && granted) {
             if (textureView.isAvailable()) {
                 openCameraPreviewOnly();
+            }
+        } else if (requestCode == REQ_BT) {
+            if (granted) {
+                pickBluetoothDevice();
+            } else {
+                setUiStatus("Bluetooth permission denied", "#EF4444");
             }
         }
     }
@@ -286,6 +297,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        paused = false;
         startBgThread();
         startControlClient();
         if (textureView.isAvailable()) {
@@ -313,6 +325,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onPause() {
+        paused = true;
         stopWifiListener();
         stopControlClient();
         stopStreaming();
@@ -364,7 +377,6 @@ public class MainActivity extends Activity {
         Size best = new Size(targetW, targetH);
         long bestDiff = Long.MAX_VALUE;
         for (Size s : sizes) {
-            // Keep width <= 1920 and even dimensions for H.264 hardware encoders
             if (s.getWidth() % 2 != 0 || s.getHeight() % 2 != 0) continue;
             long diff = Math.abs(s.getWidth() - targetW) + Math.abs(s.getHeight() - targetH);
             if (diff < bestDiff) {
@@ -523,6 +535,7 @@ public class MainActivity extends Activity {
         useBluetooth = (transportMode == MODE_BT);
 
         if (transportMode == MODE_BT) {
+            stopControlClient();
             btnMode.setText("Bluetooth");
             btnMode.setBackgroundColor(Color.parseColor("#4F8CFF"));
             hostInput.setFocusable(false);
@@ -769,20 +782,40 @@ public class MainActivity extends Activity {
     }
 
     private BluetoothSocket openBluetoothRfcomm(BluetoothDevice device) throws Exception {
+        BluetoothAdapter adapter = BluetoothAdapter.getDefaultAdapter();
+        if (adapter != null) {
+            try { adapter.cancelDiscovery(); } catch (Exception ignored) {}
+        }
+        String[] methods = {"createRfcommSocket", "createInsecureRfcommSocket"};
+        for (String methodName : methods) {
+            BluetoothSocket s = null;
+            try {
+                Method m = device.getClass().getMethod(methodName, int.class);
+                s = (BluetoothSocket) m.invoke(device, BT_CHANNEL);
+                s.connect();
+                return s;
+            } catch (Exception ignored) {
+                if (s != null) {
+                    try { s.close(); } catch (IOException closeErr) {}
+                }
+            }
+        }
         try {
-            Method m = device.getClass().getMethod("createRfcommSocket", int.class);
-            BluetoothSocket s = (BluetoothSocket) m.invoke(device, BT_CHANNEL);
-            s.connect();
-            return s;
-        } catch (Exception firstErr) {
             BluetoothSocket s = device.createRfcommSocketToServiceRecord(SPP_UUID);
             s.connect();
             return s;
+        } catch (Exception sppErr) {
+            throw new IOException(
+                "RFCOMM channel " + BT_CHANNEL
+                    + " unavailable and SPP lookup failed (" + sppErr.getMessage() + ")"
+            );
         }
     }
 
     private void runEncoderAndSocket(String host, int port) {
+        final AtomicBoolean failed = new AtomicBoolean(false);
         try {
+            if (!streaming.get()) return;
             if (useBluetooth) {
                 BluetoothSocket bs = openBluetoothRfcomm(selectedBtDevice);
                 btSocket = bs;
@@ -791,10 +824,11 @@ public class MainActivity extends Activity {
                 Socket s = new Socket();
                 s.setTcpNoDelay(true);
                 s.setSendBufferSize(256 * 1024);
-                s.connect(new InetSocketAddress(host, port), 5000);
                 socket = s;
+                s.connect(new InetSocketAddress(host, port), 5000);
                 outStream = s.getOutputStream();
             }
+            if (!streaming.get()) return;
 
             int[] res = resolutions[resIndex];
             int w = captureSize.getWidth();
@@ -835,6 +869,7 @@ public class MainActivity extends Activity {
                     }
                 } catch (Exception e) {
                     if (streaming.get()) {
+                        failed.set(true);
                         setUiStatus("Send error: " + e.getMessage(), "#EF4444");
                     }
                     streaming.set(false);
@@ -917,15 +952,16 @@ public class MainActivity extends Activity {
             writerThread.join(500);
         } catch (Exception e) {
             if (streaming.get()) {
+                failed.set(true);
                 setUiStatus("Error: " + e.getMessage(), "#EF4444");
             }
         } finally {
             cleanupEncoderAndSocket();
             streaming.set(false);
-            if (!switchingCamera && bgHandler != null && cameraDevice != null) {
+            if (!switchingCamera && !paused && bgHandler != null && cameraDevice != null) {
                 bgHandler.post(this::startPreviewOnlySession);
             }
-            if (!streaming.get()) {
+            if (!failed.get()) {
                 setUiStatus("Connected (Idle)", "#98A2B3");
             }
         }
@@ -933,16 +969,18 @@ public class MainActivity extends Activity {
 
     private void stopStreaming() {
         streaming.set(false);
-        cleanupEncoderAndSocket();
-        if (drainThread != null) {
-            try {
-                drainThread.join(1000);
-            } catch (InterruptedException ignored) {}
+        closeTransport();
+        Thread t = drainThread;
+        if (t != null && t != Thread.currentThread()) {
+            try { t.join(1500); } catch (InterruptedException ignored) {}
+        }
+        if (t == null || !t.isAlive()) {
             drainThread = null;
+            cleanupEncoderAndSocket();
         }
     }
 
-    private synchronized void cleanupEncoderAndSocket() {
+    private synchronized void closeTransport() {
         if (outStream != null) {
             try { outStream.close(); } catch (IOException ignored) {}
             outStream = null;
@@ -955,13 +993,17 @@ public class MainActivity extends Activity {
             try { btSocket.close(); } catch (IOException ignored) {}
             btSocket = null;
         }
+    }
+
+    private synchronized void cleanupEncoderAndSocket() {
+        closeTransport();
         if (encoder != null) {
             try { encoder.stop(); } catch (Exception ignored) {}
             try { encoder.release(); } catch (Exception ignored) {}
             encoder = null;
         }
         if (encoderSurface != null) {
-            encoderSurface.release();
+            try { encoderSurface.release(); } catch (Exception ignored) {}
             encoderSurface = null;
         }
     }
@@ -978,33 +1020,50 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void startControlClient() {
+    private synchronized void startControlClient() {
         if (controlRunning.get()) return;
+        if (transportMode == MODE_BT) return;
         controlRunning.set(true);
+        final int generation = controlGeneration.incrementAndGet();
         controlThread = new Thread(() -> {
-            while (controlRunning.get()) {
+            while (controlRunning.get() && controlGeneration.get() == generation) {
                 String host = hostInput != null ? hostInput.getText().toString().trim() : "127.0.0.1";
                 if (host.isEmpty()) host = "127.0.0.1";
+                Socket s = null;
                 try {
-                    Socket s = new Socket();
+                    s = new Socket();
                     s.setTcpNoDelay(true);
                     s.connect(new InetSocketAddress(host, CONTROL_PORT), 3000);
-                    controlSocket = s;
-                    controlOut = s.getOutputStream();
+                    synchronized (controlLock) {
+                        if (!controlRunning.get() || controlGeneration.get() != generation) {
+                            try { s.close(); } catch (IOException ignored) {}
+                            return;
+                        }
+                        controlSocket = s;
+                        controlOut = s.getOutputStream();
+                    }
                     BufferedReader reader = new BufferedReader(new InputStreamReader(s.getInputStream(), "UTF-8"));
                     String line;
-                    while (controlRunning.get() && (line = reader.readLine()) != null) {
+                    while (
+                        controlRunning.get()
+                            && controlGeneration.get() == generation
+                            && (line = reader.readLine()) != null
+                    ) {
                         handleRemoteSettings(line);
                     }
                 } catch (Exception ignored) {
                 } finally {
-                    controlOut = null;
-                    if (controlSocket != null) {
-                        try { controlSocket.close(); } catch (IOException ignored) {}
-                        controlSocket = null;
+                    synchronized (controlLock) {
+                        if (controlSocket == s) {
+                            controlSocket = null;
+                            controlOut = null;
+                        }
+                    }
+                    if (s != null) {
+                        try { s.close(); } catch (IOException ignored) {}
                     }
                 }
-                if (controlRunning.get()) {
+                if (controlRunning.get() && controlGeneration.get() == generation) {
                     try { Thread.sleep(1500); } catch (InterruptedException ignored) {}
                 }
             }
@@ -1012,15 +1071,20 @@ public class MainActivity extends Activity {
         controlThread.start();
     }
 
-    private void stopControlClient() {
+    private synchronized void stopControlClient() {
         controlRunning.set(false);
-        if (controlSocket != null) {
-            try { controlSocket.close(); } catch (IOException ignored) {}
-            controlSocket = null;
+        controlGeneration.incrementAndGet();
+        synchronized (controlLock) {
+            if (controlSocket != null) {
+                try { controlSocket.close(); } catch (IOException ignored) {}
+                controlSocket = null;
+            }
+            controlOut = null;
         }
-        if (controlThread != null) {
-            try { controlThread.join(500); } catch (InterruptedException ignored) {}
-            controlThread = null;
+        Thread t = controlThread;
+        controlThread = null;
+        if (t != null && t != Thread.currentThread()) {
+            try { t.join(250); } catch (InterruptedException ignored) {}
         }
     }
 
@@ -1028,10 +1092,13 @@ public class MainActivity extends Activity {
         final OutputStream os = controlOut;
         if (os == null) return;
         new Thread(() -> {
-            try {
-                os.write((jsonLine + "\n").getBytes("UTF-8"));
-                os.flush();
-            } catch (Exception ignored) {}
+            synchronized (controlLock) {
+                if (controlOut != os) return;
+                try {
+                    os.write((jsonLine + "\n").getBytes("UTF-8"));
+                    os.flush();
+                } catch (Exception ignored) {}
+            }
         }, "CtrlSend").start();
     }
 

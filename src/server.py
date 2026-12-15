@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Callable
+
 from . import adb
 from .config import AppConfig, StreamSettings
 from .discovery import DiscoveryService
@@ -13,12 +15,15 @@ from .pipeline import FramePipeline
 class WebcamServer:
     """Coordinates H.264 TCP/Bluetooth receiving, control sync, and UDP Wi-Fi discovery."""
 
-    def __init__(self, config: AppConfig, settings: StreamSettings, pipeline: FramePipeline) -> None:
+    def __init__(
+        self, config: AppConfig, settings: StreamSettings, pipeline: FramePipeline
+    ) -> None:
         self.config = config
         self.settings = settings
         self.pipeline = pipeline
         self._h264_receiver: H264Receiver | None = None
         self._discovery: DiscoveryService | None = None
+        self.on_remote_settings: Callable[[dict], None] | None = None
 
     def notify_settings_changed(self) -> None:
         """Broadcast current settings to connected native Android clients."""
@@ -26,8 +31,17 @@ class WebcamServer:
             self._h264_receiver.send_settings(self.settings.to_dict())
 
     def _on_native_patch(self, patch: dict) -> None:
-        self.settings.update(patch)
+        updated = self.settings.update(patch)
         self.notify_settings_changed()
+        if self.on_remote_settings is not None:
+            self.on_remote_settings(updated)
+
+    def _is_peer_allowed(self, ip: str) -> bool:
+        if ip in ("127.0.0.1", "::1"):
+            return True
+        if self._discovery is None:
+            return False
+        return self._discovery.is_ip_approved(ip)
 
     def confirm_wifi_phone(self, ip: str) -> bool:
         """Approve a discovered Wi-Fi phone and send a connect invitation."""
@@ -39,9 +53,19 @@ class WebcamServer:
         """Return full status dict including transport, ports, and discovered Wi-Fi phones."""
         lan_ips = get_lan_ips()
         status = self.pipeline.get_status()
-        native_clients = self._h264_receiver.active_clients if self._h264_receiver else 0
-        active_transport = self._h264_receiver.active_transport if (native_clients > 0 and self._h264_receiver) else ""
-        active_peer = self._h264_receiver.active_peer if (native_clients > 0 and self._h264_receiver) else ""
+        native_clients = (
+            self._h264_receiver.active_clients if self._h264_receiver else 0
+        )
+        active_transport = (
+            self._h264_receiver.active_transport
+            if (native_clients > 0 and self._h264_receiver)
+            else ""
+        )
+        active_peer = (
+            self._h264_receiver.active_peer
+            if (native_clients > 0 and self._h264_receiver)
+            else ""
+        )
 
         status.update(
             {
@@ -51,16 +75,26 @@ class WebcamServer:
                 "active_peer": active_peer,
                 "codec": "H.264 (PyAV)" if native_clients > 0 else "Idle",
                 "rx_kbps": self._h264_receiver.rx_kbps if self._h264_receiver else 0.0,
-                "total_bytes": self._h264_receiver.total_bytes if self._h264_receiver else 0,
-                "decode_ms": self._h264_receiver.decode_ms if self._h264_receiver else 0.0,
+                "total_bytes": self._h264_receiver.total_bytes
+                if self._h264_receiver
+                else 0,
+                "decode_ms": self._h264_receiver.decode_ms
+                if self._h264_receiver
+                else 0.0,
                 "h264_port": self.config.h264_port,
                 "control_port": self.config.control_port,
                 "native_usb_addr": f"127.0.0.1:{self.config.h264_port}",
-                "native_wifi_addrs": [f"{ip}:{self.config.h264_port}" for ip in lan_ips],
-                "bt_active": self._h264_receiver.bt_active if self._h264_receiver else False,
+                "native_wifi_addrs": [
+                    f"{ip}:{self.config.h264_port}" for ip in lan_ips
+                ],
+                "bt_active": self._h264_receiver.bt_active
+                if self._h264_receiver
+                else False,
                 "bt_channel": self.config.bt_channel,
                 "bt_error": self._h264_receiver.bt_error if self._h264_receiver else "",
-                "discovered_phones": self._discovery.get_discovered_phones() if self._discovery else [],
+                "discovered_phones": self._discovery.get_discovered_phones()
+                if self._discovery
+                else [],
                 "lan_ips": lan_ips,
                 "adb_available": adb.find_adb() is not None,
                 "scrcpy_available": adb.find_scrcpy() is not None,
@@ -69,7 +103,14 @@ class WebcamServer:
         return status
 
     def start_sync(self) -> None:
-        self._h264_receiver = H264Receiver(
+        discovery = DiscoveryService(
+            discovery_port=self.config.discovery_port,
+            h264_port=self.config.h264_port,
+            control_port=self.config.control_port,
+        )
+        self._discovery = discovery
+        discovery.start()
+        receiver = H264Receiver(
             self.config.host,
             self.config.h264_port,
             self.pipeline,
@@ -78,15 +119,16 @@ class WebcamServer:
             initial_settings=self.settings.to_dict(),
             bt_channel=self.config.bt_channel,
             enable_bluetooth=self.config.enable_bluetooth,
+            is_client_allowed=self._is_peer_allowed,
         )
-        self._h264_receiver.start()
-
-        self._discovery = DiscoveryService(
-            discovery_port=self.config.discovery_port,
-            h264_port=self.config.h264_port,
-            control_port=self.config.control_port,
-        )
-        self._discovery.start()
+        self._h264_receiver = receiver
+        try:
+            receiver.start()
+        except Exception:
+            self._h264_receiver = None
+            discovery.stop()
+            self._discovery = None
+            raise
 
     def stop_sync(self) -> None:
         if self._discovery is not None:

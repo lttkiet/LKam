@@ -138,7 +138,7 @@ class PreviewLabel(QLabel):
         super().__init__(
             "No Phone Connected\n\n"
             "Connect via USB (ADB), switch to Wi-Fi discovery, or pair over Bluetooth,\n"
-            "then tap Start Stream on your phone."
+            "then click Start Stream."
         )
         self.settings = settings
         self.setAlignment(Qt.AlignCenter)
@@ -161,7 +161,9 @@ class PreviewLabel(QLabel):
     def _render_scaled(self) -> None:
         if self._pixmap is None or self._pixmap.isNull():
             return
-        scaled = self._pixmap.scaled(self.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        scaled = self._pixmap.scaled(
+            self.size(), Qt.KeepAspectRatio, Qt.FastTransformation
+        )
         self.setPixmap(scaled)
 
     def resizeEvent(self, event: Any) -> None:
@@ -214,8 +216,10 @@ class PreviewLabel(QLabel):
 class MainWindow(QMainWindow):
     """Main native desktop window with fixed video preview and scrollable controls."""
 
-    frame_signal = Signal(bytes, int, int)
+    frame_signal = Signal()
     toast_signal = Signal(str)
+    remote_settings_signal = Signal(dict)
+    adb_devices_signal = Signal(str)
 
     def __init__(
         self,
@@ -230,16 +234,22 @@ class MainWindow(QMainWindow):
         self.pipeline = pipeline
         self.server = server
         self._syncing_ui = False
+        self._frame_lock = threading.Lock()
+        self._pending_frame: tuple[bytes, int, int] | None = None
+        self._frame_signal_pending = False
 
         self.setWindowTitle("Android Webcam")
         self.resize(1220, 760)
         self.setStyleSheet(DARK_STYLE)
 
-        self.frame_signal.connect(self._on_rgb_frame)
+        self.frame_signal.connect(self._deliver_pending_frame)
         self.toast_signal.connect(self._set_toast)
-        self.pipeline.on_rgb_frame = lambda raw, w, h: self.frame_signal.emit(raw, w, h)
+        self.remote_settings_signal.connect(self._on_remote_settings)
+        self.pipeline.on_rgb_frame = self._enqueue_frame
 
         self._build_ui()
+        self.adb_devices_signal.connect(self._set_adb_devices)
+        self.server.on_remote_settings = self.remote_settings_signal.emit
         self._sync_controls_from_settings()
 
         self._status_timer = QTimer(self)
@@ -352,7 +362,9 @@ class MainWindow(QMainWindow):
         t.setObjectName("SectionTitle")
         lay.addWidget(t)
 
-        self.lbl_conn_info = QLabel("USB: 127.0.0.1:9000\nWi-Fi: loading...\nBluetooth: checking...")
+        self.lbl_conn_info = QLabel(
+            "USB: 127.0.0.1:9000\nWi-Fi: loading...\nBluetooth: checking..."
+        )
         self.lbl_conn_info.setObjectName("MonoBox")
         self.lbl_conn_info.setTextInteractionFlags(Qt.TextSelectableByMouse)
         lay.addWidget(self.lbl_conn_info)
@@ -416,9 +428,13 @@ class MainWindow(QMainWindow):
         self.btn_front.setCheckable(True)
         self.btn_torch = QPushButton("Torch")
         self.btn_torch.setCheckable(True)
-        self.btn_back.clicked.connect(lambda: self._apply_patch({"facing": "environment"}))
+        self.btn_back.clicked.connect(
+            lambda: self._apply_patch({"facing": "environment"})
+        )
         self.btn_front.clicked.connect(lambda: self._apply_patch({"facing": "user"}))
-        self.btn_torch.clicked.connect(lambda: self._apply_patch({"torch": not self.settings.torch}))
+        self.btn_torch.clicked.connect(
+            lambda: self._apply_patch({"torch": not self.settings.torch})
+        )
         row_cam.addWidget(self.btn_back)
         row_cam.addWidget(self.btn_front)
         row_cam.addWidget(self.btn_torch)
@@ -432,34 +448,99 @@ class MainWindow(QMainWindow):
         self.btn_flip_v = QPushButton("Flip V")
         self.btn_flip_v.setCheckable(True)
         self.btn_rotate = QPushButton("Rotate 0°")
-        self.btn_flip_h.clicked.connect(lambda: self._apply_patch({"flip_h": not self.settings.flip_h}))
-        self.btn_flip_v.clicked.connect(lambda: self._apply_patch({"flip_v": not self.settings.flip_v}))
-        self.btn_rotate.clicked.connect(lambda: self._apply_patch({"rotation": (self.settings.rotation + 90) % 360}))
+        self.btn_flip_h.clicked.connect(
+            lambda: self._apply_patch({"flip_h": not self.settings.flip_h})
+        )
+        self.btn_flip_v.clicked.connect(
+            lambda: self._apply_patch({"flip_v": not self.settings.flip_v})
+        )
+        self.btn_rotate.clicked.connect(
+            lambda: self._apply_patch({"rotation": (self.settings.rotation + 90) % 360})
+        )
         row_tr.addWidget(self.btn_flip_h)
         row_tr.addWidget(self.btn_flip_v)
         row_tr.addWidget(self.btn_rotate)
         lay.addLayout(row_tr)
 
         # Sliders
-        self.sld_bright, self.lbl_bright = self._add_slider(lay, "Brightness", -100, 100, 0, lambda v: self._apply_patch({"brightness": v}))
-        self.sld_contrast, self.lbl_contrast = self._add_slider(lay, "Contrast", 50, 200, 100, lambda v: self._apply_patch({"contrast": v / 100.0}), fmt=lambda v: f"{v/100:.2f}x")
-        self.sld_sat, self.lbl_sat = self._add_slider(lay, "Saturation", 0, 200, 100, lambda v: self._apply_patch({"saturation": v / 100.0}), fmt=lambda v: f"{v/100:.2f}x")
-        self.sld_zoom, self.lbl_zoom = self._add_slider(lay, "Digital Zoom", 10, 30, 10, lambda v: self._apply_patch({"zoom": v / 10.0}), fmt=lambda v: f"{v/10:.1f}x")
-        self.sld_zx, self.lbl_zx = self._add_slider(lay, "Zoom Pan X", 0, 100, 50, lambda v: self._apply_patch({"zoom_x": v / 100.0}), fmt=lambda v: f"{v}%")
-        self.sld_zy, self.lbl_zy = self._add_slider(lay, "Zoom Pan Y", 0, 100, 50, lambda v: self._apply_patch({"zoom_y": v / 100.0}), fmt=lambda v: f"{v}%")
-        self.sld_sharp, self.lbl_sharp = self._add_slider(lay, "Sharpness", 0, 20, 0, lambda v: self._apply_patch({"sharpness": v / 10.0}), fmt=lambda v: f"{v/10:.1f}")
+        self.sld_bright, self.lbl_bright = self._add_slider(
+            lay,
+            "Brightness",
+            -100,
+            100,
+            0,
+            lambda v: self._apply_patch({"brightness": v}),
+        )
+        self.sld_contrast, self.lbl_contrast = self._add_slider(
+            lay,
+            "Contrast",
+            50,
+            200,
+            100,
+            lambda v: self._apply_patch({"contrast": v / 100.0}),
+            fmt=lambda v: f"{v / 100:.2f}x",
+        )
+        self.sld_sat, self.lbl_sat = self._add_slider(
+            lay,
+            "Saturation",
+            0,
+            200,
+            100,
+            lambda v: self._apply_patch({"saturation": v / 100.0}),
+            fmt=lambda v: f"{v / 100:.2f}x",
+        )
+        self.sld_zoom, self.lbl_zoom = self._add_slider(
+            lay,
+            "Digital Zoom",
+            10,
+            30,
+            10,
+            lambda v: self._apply_patch({"zoom": v / 10.0}),
+            fmt=lambda v: f"{v / 10:.1f}x",
+        )
+        self.sld_zx, self.lbl_zx = self._add_slider(
+            lay,
+            "Zoom Pan X",
+            0,
+            100,
+            50,
+            lambda v: self._apply_patch({"zoom_x": v / 100.0}),
+            fmt=lambda v: f"{v}%",
+        )
+        self.sld_zy, self.lbl_zy = self._add_slider(
+            lay,
+            "Zoom Pan Y",
+            0,
+            100,
+            50,
+            lambda v: self._apply_patch({"zoom_y": v / 100.0}),
+            fmt=lambda v: f"{v}%",
+        )
+        self.sld_sharp, self.lbl_sharp = self._add_slider(
+            lay,
+            "Sharpness",
+            0,
+            20,
+            0,
+            lambda v: self._apply_patch({"sharpness": v / 10.0}),
+            fmt=lambda v: f"{v / 10:.1f}",
+        )
 
         # Effects & separated Reset action
         row_fx = QHBoxLayout()
         self.btn_gray = QPushButton("Grayscale")
         self.btn_gray.setCheckable(True)
-        self.btn_gray.clicked.connect(lambda: self._apply_patch({"grayscale": not self.settings.grayscale}))
+        self.btn_gray.clicked.connect(
+            lambda: self._apply_patch({"grayscale": not self.settings.grayscale})
+        )
         row_fx.addWidget(self.btn_gray)
         lay.addLayout(row_fx)
 
         sep = QFrame()
         sep.setFrameShape(QFrame.HLine)
-        sep.setStyleSheet("background-color: #2e3446; max-height: 1px; margin-top: 4px;")
+        sep.setStyleSheet(
+            "background-color: #2e3446; max-height: 1px; margin-top: 4px;"
+        )
         lay.addWidget(sep)
 
         btn_reset = QPushButton("Reset Image Adjustments")
@@ -468,7 +549,16 @@ class MainWindow(QMainWindow):
         lay.addWidget(btn_reset)
         return card
 
-    def _add_slider(self, parent_layout: QVBoxLayout, name: str, lo: int, hi: int, val: int, on_change: Any, fmt: Any = None) -> tuple[QSlider, QLabel]:
+    def _add_slider(
+        self,
+        parent_layout: QVBoxLayout,
+        name: str,
+        lo: int,
+        hi: int,
+        val: int,
+        on_change: Any,
+        fmt: Any = None,
+    ) -> tuple[QSlider, QLabel]:
         row = QHBoxLayout()
         lbl = QLabel(f"{name}: {fmt(val) if fmt else val}")
         lbl.setMinimumWidth(135)
@@ -583,9 +673,35 @@ class MainWindow(QMainWindow):
             }
         )
 
-    def _on_rgb_frame(self, raw_rgb: bytes, w: int, h: int) -> None:
+    def _enqueue_frame(self, raw_rgb: bytes, w: int, h: int) -> None:
+        with self._frame_lock:
+            self._pending_frame = (raw_rgb, w, h)
+            if self._frame_signal_pending:
+                return
+            self._frame_signal_pending = True
+        self.frame_signal.emit()
+
+    def _deliver_pending_frame(self) -> None:
+        with self._frame_lock:
+            frame = self._pending_frame
+            self._pending_frame = None
+            if frame is None:
+                self._frame_signal_pending = False
+                return
+        raw_rgb, w, h = frame
         img = QImage(raw_rgb, w, h, w * 3, QImage.Format_RGB888)
         self.preview.set_frame_pixmap(QPixmap.fromImage(img))
+        with self._frame_lock:
+            if self._pending_frame is None:
+                self._frame_signal_pending = False
+                return
+        QTimer.singleShot(0, self.frame_signal.emit)
+
+    def _on_remote_settings(self, _settings: dict) -> None:
+        self._sync_controls_from_settings()
+
+    def _set_adb_devices(self, text: str) -> None:
+        self.lbl_adb_devices.setText(text)
 
     def _set_toast(self, text: str) -> None:
         self.lbl_toast.setText(text)
@@ -594,7 +710,7 @@ class MainWindow(QMainWindow):
         try:
             path = self.pipeline.save_snapshot()
             self._set_toast(f"Saved: {path.name}")
-        except RuntimeError as exc:
+        except (RuntimeError, OSError) as exc:
             self._set_toast(str(exc))
 
     def _toggle_recording(self) -> None:
@@ -611,7 +727,7 @@ class MainWindow(QMainWindow):
                 self.btn_record.setObjectName("Danger")
                 self.btn_record.setStyle(self.btn_record.style())
                 self._set_toast("Recording...")
-            except RuntimeError as exc:
+            except (RuntimeError, OSError) as exc:
                 self._set_toast(str(exc))
 
     def _adb_connect(self) -> None:
@@ -622,7 +738,9 @@ class MainWindow(QMainWindow):
             adb.setup_reverse_tunnel(self.config.control_port)
             if ok:
                 launched, lmsg = adb.launch_native_app()
-                self.toast_signal.emit("USB ready & launched app" if launched else f"USB ready ({lmsg})")
+                self.toast_signal.emit(
+                    "USB ready & launched app" if launched else f"USB ready ({lmsg})"
+                )
             else:
                 self.toast_signal.emit(f"ADB error: {msg}")
             self._refresh_adb_devices()
@@ -638,8 +756,10 @@ class MainWindow(QMainWindow):
             elif not devs:
                 text = "No USB Android devices detected."
             else:
-                text = "USB Devices: " + ", ".join(f"{d.model or d.serial} ({d.state})" for d in devs)
-            QTimer.singleShot(0, lambda: self.lbl_adb_devices.setText(text))
+                text = "USB Devices: " + ", ".join(
+                    f"{d.model or d.serial} ({d.state})" for d in devs
+                )
+            self.adb_devices_signal.emit(text)
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -665,20 +785,30 @@ class MainWindow(QMainWindow):
         elif st.get("vcam_active"):
             self.badge_vcam.setText(f"Virtual Cam: {st.get('vcam_device') or 'Active'}")
             self.badge_vcam.setStyleSheet("color: #22c55e; border-color: #22c55e;")
-            self.lbl_vcam_hint.setText(f"Outputting to {st.get('vcam_device')} (Zoom / Meet / Discord / OBS).")
+            self.lbl_vcam_hint.setText(
+                f"Outputting to {st.get('vcam_device')} (Zoom / Meet / Discord / OBS)."
+            )
         else:
             self.badge_vcam.setText("Virtual Cam: Not Active")
             err = st.get("vcam_error")
-            self.lbl_vcam_hint.setText(f"Virtual cam: {err}" if err else "Virtual cam activates on first frame.")
+            self.lbl_vcam_hint.setText(
+                f"Virtual cam: {err}"
+                if err
+                else "Virtual cam activates on first frame."
+            )
 
         if st.get("is_recording"):
             self.badge_rec.show()
-            self.badge_rec.setText(f"REC {float(st.get('recording_duration') or 0):.1f}s")
+            self.badge_rec.setText(
+                f"REC {float(st.get('recording_duration') or 0):.1f}s"
+            )
             self.badge_rec.setStyleSheet("color: #ef4444; border-color: #ef4444;")
         else:
             self.badge_rec.hide()
 
-        wifi_addrs = st.get("native_wifi_addrs") or [f"127.0.0.1:{self.config.h264_port}"]
+        wifi_addrs = st.get("native_wifi_addrs") or [
+            f"127.0.0.1:{self.config.h264_port}"
+        ]
         bt_line = (
             f"Bluetooth: RFCOMM ch{st.get('bt_channel')} (Listening)"
             if st.get("bt_active")
@@ -704,15 +834,23 @@ class MainWindow(QMainWindow):
                 row_l = QHBoxLayout(row_w)
                 row_l.setContentsMargins(0, 2, 0, 2)
                 row_l.addWidget(QLabel(f"{p['name']} ({p['ip']})"), stretch=1)
-                btn = QPushButton("Invite Again" if p.get("approved") else "Confirm & Connect")
+                btn = QPushButton(
+                    "Invite Again" if p.get("approved") else "Confirm & Connect"
+                )
                 if not p.get("approved"):
                     btn.setObjectName("Primary")
                 ip_val = p["ip"]
-                btn.clicked.connect(lambda _=False, target=ip_val: self._confirm_wifi(target))
+                btn.clicked.connect(
+                    lambda _=False, target=ip_val: self._confirm_wifi(target)
+                )
                 row_l.addWidget(btn)
                 self.wifi_phones_box.addWidget(row_w)
 
-        src = f"{st['source_width']}x{st['source_height']}" if st.get("source_width") else "—"
+        src = (
+            f"{st['source_width']}x{st['source_height']}"
+            if st.get("source_width")
+            else "—"
+        )
         rx_mbps = float(st.get("rx_kbps") or 0) / 1000.0
         total_mb = float(st.get("total_bytes") or 0) / (1024 * 1024)
         self.lbl_tech.setText(
@@ -725,7 +863,9 @@ class MainWindow(QMainWindow):
 
     def _confirm_wifi(self, ip: str) -> None:
         ok = self.server.confirm_wifi_phone(ip)
-        self._set_toast(f"Sent Wi-Fi invite to {ip}" if ok else f"Failed to invite {ip}")
+        self._set_toast(
+            f"Sent Wi-Fi invite to {ip}" if ok else f"Failed to invite {ip}"
+        )
 
 
 def run_desktop_app(
@@ -739,6 +879,7 @@ def run_desktop_app(
     server.start_sync()
 
     if auto_adb:
+
         def init_adb() -> None:
             ok, _ = adb.setup_reverse_tunnel(config.h264_port)
             adb.setup_reverse_tunnel(config.control_port)
@@ -754,4 +895,5 @@ def run_desktop_app(
         app.exec()
     finally:
         pipeline.on_rgb_frame = None
+        server.on_remote_settings = None
         server.stop_sync()
