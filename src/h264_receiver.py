@@ -16,6 +16,7 @@ except ImportError:  # pragma: no cover
 from .pipeline import FramePipeline
 
 H264_IDLE_TIMEOUT = 5.0
+MAX_CONTROL_LINE_BYTES = 64 * 1024
 
 
 def _decode_error_types() -> tuple[type[BaseException], ...]:
@@ -294,6 +295,8 @@ class H264Receiver:
                 buf += chunk
                 while b"\n" in buf:
                     raw_line, buf = buf.split(b"\n", 1)
+                    if len(raw_line) > MAX_CONTROL_LINE_BYTES:
+                        return
                     raw_line = raw_line.strip()
                     if not raw_line:
                         continue
@@ -307,6 +310,8 @@ class H264Receiver:
                                 self.on_remote_capabilities(patch)
                         elif self.on_remote_patch is not None:
                             self.on_remote_patch(patch)
+                if len(buf) > MAX_CONTROL_LINE_BYTES:
+                    break
         except OSError:
             pass
         finally:
@@ -408,7 +413,9 @@ class H264Receiver:
                         continue
                     for frame in frames:
                         bgr = frame.to_ndarray(format="bgr24")
-                        preview_jpeg = self.pipeline.process_bgr(bgr)
+                        preview_jpeg = self.pipeline.process_bgr(
+                            bgr, encode_preview=self.on_preview_jpeg is not None
+                        )
                         with self._state_lock:
                             self.decode_ms = round((time.monotonic() - t0) * 1000.0, 1)
                         if self.on_preview_jpeg is not None and preview_jpeg:

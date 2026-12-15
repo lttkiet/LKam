@@ -201,6 +201,55 @@ class TestPipeline(unittest.TestCase):
             self.assertGreater(face_score, center_score * 5.0)
             pipeline.close()
 
+    def test_fixed_vcam_spec_is_not_restarted_for_requested_changes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = AppConfig(enable_vcam=True, output_dir=Path(tmp))
+            settings = StreamSettings(width=640, height=480, fps=30)
+            pipeline = FramePipeline(cfg, settings)
+            fake_camera = mock.MagicMock()
+            fake_camera.device = "Test VCam"
+            fake_cls = mock.MagicMock()
+            fake_cls.output_spec.return_value = (1280, 720, 30)
+            fake_cls.return_value = fake_camera
+            with mock.patch("src.pipeline.VirtualCamera", fake_cls):
+                pipeline._ensure_vcam(640, 480, 30)
+                pipeline._ensure_vcam(1280, 720, 30)
+                pipeline._ensure_vcam(1920, 1080, 60)
+                self.assertEqual(fake_cls.call_count, 1)
+                self.assertEqual(fake_cls.call_args.kwargs["width"], 1280)
+                self.assertEqual(fake_cls.call_args.kwargs["height"], 720)
+                self.assertEqual(fake_cls.call_args.kwargs["fps"], 30)
+                self.assertEqual(pipeline._vcam_size, (1280, 720, 30))
+                pipeline.close()
+            fake_camera.close.assert_called_once()
+
+    def test_preview_callback_and_deferred_jpeg(self):
+        if cv2 is None or np is None:
+            self.skipTest("opencv not available")
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = AppConfig(enable_vcam=False, output_dir=Path(tmp))
+            settings = StreamSettings(width=320, height=240)
+            pipeline = FramePipeline(cfg, settings)
+            seen_status: list[dict] = []
+
+            def on_frame(raw: bytes, w: int, h: int) -> None:
+                seen_status.append(pipeline.get_status())
+
+            pipeline.on_rgb_frame = on_frame
+            frame = np.full((240, 320, 3), 90, dtype=np.uint8)
+            out = pipeline.process_bgr(frame.copy(), encode_preview=False)
+            self.assertEqual(out, b"")
+            self.assertEqual(len(seen_status), 1)
+            self.assertEqual(seen_status[0]["total_frames"], 1)
+            self.assertIsNone(pipeline.latest_jpeg)
+            snap = pipeline.save_snapshot()
+            decoded = cv2.imdecode(
+                np.frombuffer(snap.read_bytes(), dtype=np.uint8), cv2.IMREAD_COLOR
+            )
+            self.assertIsNotNone(decoded)
+            self.assertEqual(decoded.shape[:2], (240, 320))
+            pipeline.close()
+
     def test_face_box_is_drawn_only_in_preview(self):
         if cv2 is None or np is None:
             self.skipTest("opencv not available")

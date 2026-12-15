@@ -172,6 +172,10 @@ if sys.platform == "win32":
 class WindowsNativeVirtualCamera:
     """Feeds processed BGR frames to the native Windows 11 virtual camera."""
 
+    @staticmethod
+    def output_spec(width: int, height: int, fps: int) -> tuple[int, int, int]:
+        return (VCAM_WIDTH, VCAM_HEIGHT, VCAM_FPS)
+
     def __init__(
         self,
         width: int,
@@ -179,13 +183,15 @@ class WindowsNativeVirtualCamera:
         fps: int,
         device: str | None = None,
     ) -> None:
-        self.width = width
-        self.height = height
-        self.fps = fps
+        self.width = VCAM_WIDTH
+        self.height = VCAM_HEIGHT
+        self.fps = VCAM_FPS
         self.device = device or "LKam Virtual Camera"
         self._dll: Any = None
         self._stop = threading.Event()
         self._cond = threading.Condition()
+        self._init_event = threading.Event()
+        self._init_error: Exception | None = None
         self._latest_frame: Any = None
         self._frame_seq = 0
         self._security_descriptor: int | None = None
@@ -201,9 +207,11 @@ class WindowsNativeVirtualCamera:
             )
 
         self._start_pipe_thread()
-        try:
-            self._load_and_start_camera()
-        except Exception:
+        if not self._init_event.wait(timeout=10.0):
+            self._init_error = VirtualCameraError(
+                "Timed out starting the native virtual camera"
+            )
+        if self._init_error is not None:
             self._stop.set()
             if self._stop_handle:
                 _kernel32.SetEvent(self._stop_handle)
@@ -213,12 +221,12 @@ class WindowsNativeVirtualCamera:
                 self._thread.join(timeout=3.0)
                 self._thread = None
             self._close_handles()
-            raise
+            raise self._init_error
 
     def _start_pipe_thread(self) -> None:
         sd = ctypes.c_void_p()
         if not _advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            "D:(A;;GA;;;WD)", 1, ctypes.byref(sd), None
+            "D:(A;;GA;;;WD)(A;;GA;;;AC)", 1, ctypes.byref(sd), None
         ):
             raise VirtualCameraError("Failed to create named pipe security descriptor")
         self._security_descriptor = sd.value
@@ -269,7 +277,7 @@ class WindowsNativeVirtualCamera:
     def _load_and_start_camera(self) -> None:
         dll_path = _find_vcam_dll()
         try:
-            dll = ctypes.CDLL(str(dll_path))
+            dll = ctypes.WinDLL(str(dll_path), use_last_error=True)
         except OSError as exc:
             raise VirtualCameraError(f"Failed to load {dll_path}: {exc}") from exc
         start = dll.LkamVCamStart
@@ -287,6 +295,14 @@ class WindowsNativeVirtualCamera:
                 f"Failed to start native virtual camera (HRESULT 0x{code:08X}). {VALID_INSTALL_HINT}"
             )
 
+    def _stop_dll_camera(self) -> None:
+        if self._dll is not None:
+            try:
+                self._dll.LkamVCamStop()
+            except Exception:
+                pass
+            self._dll = None
+
     def _close_handles(self) -> None:
         if self._io_event:
             _kernel32.CloseHandle(self._io_event)
@@ -300,7 +316,18 @@ class WindowsNativeVirtualCamera:
 
     def _pipe_loop(self) -> None:
         if sys.platform != "win32":
+            self._init_error = VirtualCameraError(
+                "Windows native virtual camera is only available on Windows"
+            )
+            self._init_event.set()
             return
+        try:
+            self._load_and_start_camera()
+        except Exception as exc:
+            self._init_error = exc
+            self._init_event.set()
+            return
+        self._init_event.set()
         sa = _SecurityAttributes(
             ctypes.sizeof(_SecurityAttributes),
             self._security_descriptor,
@@ -365,6 +392,7 @@ class WindowsNativeVirtualCamera:
                 except OSError:
                     break
             _kernel32.CloseHandle(handle)
+        self._stop_dll_camera()
 
     def _wait_frame(self, last_seq: int) -> tuple[Any | None, int]:
         with self._cond:
@@ -401,12 +429,6 @@ class WindowsNativeVirtualCamera:
         if self._thread is not None:
             self._thread.join(timeout=3.0)
             self._thread = None
-        if self._dll is not None:
-            try:
-                self._dll.LkamVCamStop()
-            except Exception:
-                pass
-            self._dll = None
         self._close_handles()
 
 
@@ -431,6 +453,10 @@ if sys.platform.startswith("linux"):
 
 class LinuxV4L2VirtualCamera:
     """Direct V4L2 output writer for a Linux v4l2loopback device."""
+
+    @staticmethod
+    def output_spec(width: int, height: int, fps: int) -> tuple[int, int, int]:
+        return (width, height, fps)
 
     def __init__(
         self,
@@ -574,6 +600,14 @@ class LinuxV4L2VirtualCamera:
 
 class VirtualCamera:
     """Cross-platform virtual camera output used by FramePipeline."""
+
+    @staticmethod
+    def output_spec(width: int, height: int, fps: int) -> tuple[int, int, int]:
+        if sys.platform == "win32":
+            return WindowsNativeVirtualCamera.output_spec(width, height, fps)
+        if sys.platform.startswith("linux"):
+            return LinuxV4L2VirtualCamera.output_spec(width, height, fps)
+        return (width, height, fps)
 
     def __init__(
         self,

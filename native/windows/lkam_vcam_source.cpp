@@ -854,21 +854,32 @@ public:
 
 static IMFVirtualCamera* g_vcam = nullptr;
 static bool g_comInitialized = false;
+static DWORD g_comThreadId = 0;
 static bool g_mfInitialized = false;
 
 extern "C" __declspec(dllexport) HRESULT __stdcall LkamVCamStart(LPCWSTR friendlyName) {
     if (g_vcam) return S_OK;
+    bool comInitializedHere = false;
     if (!g_comInitialized) {
         HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
         if (SUCCEEDED(hr)) {
             g_comInitialized = true;
+            g_comThreadId = GetCurrentThreadId();
+            comInitializedHere = true;
         } else if (hr != RPC_E_CHANGED_MODE) {
             return hr;
         }
     }
     if (!g_mfInitialized) {
         HRESULT hr = MFStartup(MF_VERSION);
-        if (FAILED(hr)) return hr;
+        if (FAILED(hr)) {
+            if (comInitializedHere) {
+                CoUninitialize();
+                g_comInitialized = false;
+                g_comThreadId = 0;
+            }
+            return hr;
+        }
         g_mfInitialized = true;
     }
     wchar_t clsidString[64] = {};
@@ -902,8 +913,11 @@ extern "C" __declspec(dllexport) void __stdcall LkamVCamStop() {
         g_mfInitialized = false;
     }
     if (g_comInitialized) {
-        CoUninitialize();
+        if (GetCurrentThreadId() == g_comThreadId) {
+            CoUninitialize();
+        }
         g_comInitialized = false;
+        g_comThreadId = 0;
     }
 }
 

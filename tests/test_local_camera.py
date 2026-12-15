@@ -58,7 +58,7 @@ class _RecordingPipeline:
     def __init__(self):
         self.frames = []
 
-    def process_bgr(self, frame):
+    def process_bgr(self, frame, encode_preview=True):
         self.frames.append(frame)
         return b""
 

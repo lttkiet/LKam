@@ -40,6 +40,7 @@ class FramePipeline:
         self.on_rgb_frame: Callable[[bytes, int, int], None] | None = None
         self.on_focus_command: Callable[[float], None] | None = None
         self._lock = threading.Lock()
+        self._process_lock = threading.Lock()
         self._focus_controller = SoftwareFocusController()
         self._face_detector: Any = None
         self._face_detector_checked = False
@@ -52,6 +53,7 @@ class FramePipeline:
         self.latest_face_box: tuple[float, float, float, float] | None = None
 
         self.latest_jpeg: bytes | None = None
+        self.latest_frame_bgr: Any | None = None
         self.latest_frame_time: float = 0.0
         self.total_frames: int = 0
         self.measured_fps: float = 0.0
@@ -81,7 +83,7 @@ class FramePipeline:
         }
 
     def set_manual_hardware_support(self, support: dict) -> None:
-        with self._lock:
+        with self._process_lock:
             previous_focus = self._manual_hw_support["focus"]
             self._manual_hw_support = {
                 key: bool(support.get(key, True))
@@ -91,7 +93,7 @@ class FramePipeline:
                 self._focus_controller.reset()
 
     def reset_software_focus(self) -> None:
-        with self._lock:
+        with self._process_lock:
             self._focus_controller.reset()
             self._face_box_norm = None
             self._face_box_seen_at = 0.0
@@ -292,6 +294,15 @@ class FramePipeline:
                 work = cv2.addWeighted(work, 1.0 + amount, blurred, -amount, 0)
         return work
 
+    @staticmethod
+    def _effective_vcam_spec(width: int, height: int, fps: int) -> tuple[int, int, int]:
+        if VirtualCamera is None:
+            return (width, height, fps)
+        try:
+            return VirtualCamera.output_spec(width, height, fps)
+        except Exception:
+            return (width, height, fps)
+
     def _ensure_vcam(self, width: int, height: int, fps: int) -> None:
         if not self.config.enable_vcam:
             self._close_vcam()
@@ -302,7 +313,7 @@ class FramePipeline:
             self.vcam_error = "virtual camera backend is unavailable"
             return
 
-        target_spec = (width, height, fps)
+        target_spec = self._effective_vcam_spec(width, height, fps)
         if self._vcam is not None and self._vcam_size == target_spec:
             return
 
@@ -313,9 +324,9 @@ class FramePipeline:
             return
 
         kwargs: dict[str, Any] = {
-            "width": width,
-            "height": height,
-            "fps": fps,
+            "width": target_spec[0],
+            "height": target_spec[1],
+            "fps": target_spec[2],
         }
         if self.config.vcam_device:
             kwargs["device"] = self.config.vcam_device
@@ -626,31 +637,34 @@ class FramePipeline:
 
     def _record_frame_timing(self) -> None:
         now = time.monotonic()
-        self.latest_frame_time = now
-        self.total_frames += 1
-        self._frame_times.append(now)
-        while len(self._frame_times) > 1 and now - self._frame_times[0] > 2.0:
-            self._frame_times.popleft()
-        if len(self._frame_times) >= 2:
-            span = self._frame_times[-1] - self._frame_times[0]
-            self.measured_fps = (
-                round((len(self._frame_times) - 1) / span, 1) if span > 0 else 0.0
-            )
-        else:
-            self.measured_fps = 0.0
+        with self._lock:
+            self.latest_frame_time = now
+            self.total_frames += 1
+            self._frame_times.append(now)
+            while len(self._frame_times) > 1 and now - self._frame_times[0] > 2.0:
+                self._frame_times.popleft()
+            if len(self._frame_times) >= 2:
+                span = self._frame_times[-1] - self._frame_times[0]
+                self.measured_fps = (
+                    round((len(self._frame_times) - 1) / span, 1) if span > 0 else 0.0
+                )
+            else:
+                self.measured_fps = 0.0
 
     def _process_bgr_locked(
-        self, frame_bgr: Any, source_jpeg: bytes | None = None
+        self,
+        frame_bgr: Any,
+        source_jpeg: bytes | None = None,
+        encode_preview: bool = True,
     ) -> bytes:
         sh, sw = frame_bgr.shape[:2]
-        self.source_width = int(sw)
-        self.source_height = int(sh)
+        with self._lock:
+            self.source_width = int(sw)
+            self.source_height = int(sh)
         frame_bgr = self._apply_transforms(frame_bgr)
         frame_bgr = self._apply_overlay(frame_bgr)
         h, w = frame_bgr.shape[:2]
 
-        # Feed virtual camera or native UI callback
-        frame_rgb = None
         self._ensure_vcam(w, h, self.settings.fps)
         if self._vcam is not None:
             try:
@@ -658,7 +672,9 @@ class FramePipeline:
             except Exception as exc:
                 self.vcam_error = str(exc)
                 self._close_vcam()
-                self._vcam_failed_spec = (w, h, self.settings.fps)
+                self._vcam_failed_spec = self._effective_vcam_spec(
+                    w, h, self.settings.fps
+                )
                 self._vcam_retry_at = time.monotonic() + self.VCAM_RETRY_SECONDS
 
         if self.on_rgb_frame is not None:
@@ -666,12 +682,18 @@ class FramePipeline:
             frame_rgb = cv2.cvtColor(preview_frame, cv2.COLOR_BGR2RGB)
             self.on_rgb_frame(frame_rgb.tobytes(), w, h)
 
-        # Feed active MP4 recording
         if self.is_recording and self._recorder is not None:
             rec_frame = frame_bgr
             if self._recorder_size and (w, h) != self._recorder_size:
                 rec_frame = cv2.resize(frame_bgr, self._recorder_size)
             self._recorder.write(rec_frame)
+
+        with self._lock:
+            self.latest_frame_bgr = frame_bgr
+        if not encode_preview:
+            with self._lock:
+                self.latest_jpeg = None
+            return b""
 
         needs_reencode = (
             source_jpeg is None
@@ -688,8 +710,9 @@ class FramePipeline:
         else:
             out_jpeg = source_jpeg or b""
 
-        if out_jpeg:
-            self.latest_jpeg = out_jpeg
+        with self._lock:
+            if out_jpeg:
+                self.latest_jpeg = out_jpeg
         return out_jpeg
 
     def _has_image_adjustments(self) -> bool:
@@ -708,48 +731,69 @@ class FramePipeline:
             or bool(s.overlay_text.strip())
         )
 
-    def process_bgr(self, frame_bgr: Any) -> bytes:
+    def process_bgr(self, frame_bgr: Any, encode_preview: bool = True) -> bytes:
         """Process a decoded BGR frame (e.g. from native H.264), return preview JPEG."""
-        with self._lock:
+        with self._process_lock:
             self._record_frame_timing()
             if cv2 is None or np is None:
-                return self.latest_jpeg or b""
-            return self._process_bgr_locked(frame_bgr, source_jpeg=None)
+                with self._lock:
+                    return self.latest_jpeg or b""
+            return self._process_bgr_locked(
+                frame_bgr, source_jpeg=None, encode_preview=encode_preview
+            )
 
     def process_jpeg(self, jpeg_bytes: bytes) -> bytes:
         """Decode incoming JPEG, apply transforms, feed virtual cam & recorder, return preview JPEG."""
-        with self._lock:
+        with self._process_lock:
             self._record_frame_timing()
 
             if cv2 is None or np is None:
-                self.latest_jpeg = jpeg_bytes
+                with self._lock:
+                    self.latest_jpeg = jpeg_bytes
                 return jpeg_bytes
 
             arr = np.frombuffer(jpeg_bytes, dtype=np.uint8)
             frame_bgr = cv2.imdecode(arr, cv2.IMREAD_COLOR)
             if frame_bgr is None:
-                return self.latest_jpeg or jpeg_bytes
+                with self._lock:
+                    return self.latest_jpeg or jpeg_bytes
 
             return self._process_bgr_locked(frame_bgr, source_jpeg=jpeg_bytes)
 
     def save_snapshot(self) -> Path:
         """Save the latest frame as a JPEG file in `config.output_dir`."""
         with self._lock:
-            if not self.latest_jpeg:
+            jpeg = self.latest_jpeg
+            frame = self.latest_frame_bgr
+        if not jpeg and frame is None:
+            raise RuntimeError("No video frame available yet")
+        if jpeg:
+            data = jpeg
+        else:
+            if cv2 is None:
                 raise RuntimeError("No video frame available yet")
-            self.config.output_dir.mkdir(parents=True, exist_ok=True)
-            stamp = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
-            path = self.config.output_dir / f"snapshot_{stamp}.jpg"
-            path.write_bytes(self.latest_jpeg)
-            return path
+            ok, encoded = cv2.imencode(
+                ".jpg",
+                frame,
+                [int(cv2.IMWRITE_JPEG_QUALITY), self.settings.quality],
+            )
+            if not ok:
+                raise RuntimeError("Failed to encode snapshot")
+            data = encoded.tobytes()
+        self.config.output_dir.mkdir(parents=True, exist_ok=True)
+        stamp = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
+        path = self.config.output_dir / f"snapshot_{stamp}.jpg"
+        path.write_bytes(data)
+        return path
 
     def start_recording(self) -> Path:
         """Start recording the processed stream to an MP4 file."""
         if cv2 is None:
             raise RuntimeError("opencv-python is required for recording")
-        with self._lock:
-            if self.is_recording and self.recording_path is not None:
-                return self.recording_path
+        with self._process_lock:
+            with self._lock:
+                if self.is_recording and self.recording_path is not None:
+                    return self.recording_path
             self.config.output_dir.mkdir(parents=True, exist_ok=True)
             stamp = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
             path = self.config.output_dir / f"recording_{stamp}.mp4"
@@ -758,28 +802,31 @@ class FramePipeline:
             writer = cv2.VideoWriter(str(path), fourcc, float(self.settings.fps), size)
             if not writer.isOpened():
                 raise RuntimeError(f"Failed to open video writer for {path}")
-            self._recorder = writer
-            self._recorder_size = size
-            self.is_recording = True
-            self.recording_path = path
-            self.recording_started_at = time.monotonic()
+            with self._lock:
+                self._recorder = writer
+                self._recorder_size = size
+                self.is_recording = True
+                self.recording_path = path
+                self.recording_started_at = time.monotonic()
             return path
 
     def stop_recording(self) -> Path | None:
         """Stop an active recording and finalize the MP4 file."""
-        with self._lock:
-            if not self.is_recording:
-                return None
+        with self._process_lock:
+            with self._lock:
+                if not self.is_recording:
+                    return None
             if self._recorder is not None:
                 try:
                     self._recorder.release()
                 except Exception:
                     pass
-            finished_path = self.recording_path
-            self._recorder = None
-            self._recorder_size = None
-            self.is_recording = False
-            self.recording_started_at = None
+            with self._lock:
+                finished_path = self.recording_path
+                self._recorder = None
+                self._recorder_size = None
+                self.is_recording = False
+                self.recording_started_at = None
             return finished_path
 
     def get_status(self) -> dict:
@@ -817,5 +864,5 @@ class FramePipeline:
     def close(self) -> None:
         """Release virtual camera and video writer resources."""
         self.stop_recording()
-        with self._lock:
+        with self._process_lock:
             self._close_vcam()

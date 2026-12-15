@@ -453,7 +453,7 @@ class LocalCameraSource:
                     time.sleep(0.03)
                     continue
                 failures = 0
-                self.pipeline.process_bgr(frame)
+                self.pipeline.process_bgr(frame, encode_preview=False)
         except Exception as exc:
             with self._lock:
                 self._error = f"Local camera error: {exc}"

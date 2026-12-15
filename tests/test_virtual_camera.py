@@ -8,6 +8,17 @@ from unittest import mock
 from src import virtual_camera as vc
 
 
+class TestVirtualCameraSpec(unittest.TestCase):
+    def test_output_spec_respects_platform(self):
+        spec = vc.VirtualCamera.output_spec(640, 480, 15)
+        if sys.platform == "win32":
+            self.assertEqual(spec, (vc.VCAM_WIDTH, vc.VCAM_HEIGHT, vc.VCAM_FPS))
+        elif sys.platform.startswith("linux"):
+            self.assertEqual(spec, (640, 480, 15))
+        else:
+            self.assertEqual(spec, (640, 480, 15))
+
+
 @unittest.skipUnless(sys.platform == "win32", "Windows native virtual camera test")
 class TestVirtualCameraPipe(unittest.TestCase):
     def test_frames_are_written_to_named_pipe(self):

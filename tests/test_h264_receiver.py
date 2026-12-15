@@ -103,6 +103,44 @@ class TestH264Receiver(unittest.TestCase):
             finally:
                 receiver.stop()
 
+    def test_oversized_control_line_disconnects(self):
+        receiver = H264Receiver(
+            "127.0.0.1",
+            0,
+            pipeline=SimpleNamespace(),
+            control_port=0,
+            initial_settings={"width": 854},
+            enable_bluetooth=False,
+            is_client_allowed=lambda ip: ip == "127.0.0.1",
+        )
+        with mock.patch.object(receiver_module, "av", _fake_av()):
+            receiver.start()
+            try:
+                ctrl_port = receiver._ctrl_sock.getsockname()[1]
+                with socket.create_connection(
+                    ("127.0.0.1", ctrl_port), timeout=2.0
+                ) as client:
+                    client.settimeout(2.0)
+                    initial = b""
+                    while b"\n" not in initial:
+                        initial += client.recv(4096)
+                    client.sendall(b"x" * (receiver_module.MAX_CONTROL_LINE_BYTES + 1))
+                    deadline = time.monotonic() + 3.0
+                    closed = False
+                    while time.monotonic() < deadline:
+                        try:
+                            if client.recv(1) == b"":
+                                closed = True
+                                break
+                        except socket.timeout:
+                            continue
+                        except OSError:
+                            closed = True
+                            break
+                    self.assertTrue(closed)
+            finally:
+                receiver.stop()
+
     def test_idle_h264_client_is_disconnected(self):
         receiver = H264Receiver(
             "127.0.0.1",
