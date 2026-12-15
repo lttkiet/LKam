@@ -77,6 +77,16 @@ Options:
 - `--no-vcam` — run in preview & recording mode without a virtual camera.
 - `--output-dir /path/to/saves` — customize snapshot/recording folder.
 
+## Live Reload While Developing
+
+Run the app through the stdlib-only reloader; it restarts whenever `run.py` or a file under `src/` changes:
+
+```bash
+uv run python dev.py --no-vcam --camera 0
+```
+
+Pass the same flags you would pass to `run.py`. Saving a file restarts the whole app, so in-app state resets. For breakpoints, launch `run.py` directly from your IDE's Python debugger (in VS Code, use the Python Debugger extension with `program` set to `run.py`).
+
 ## Building the Desktop Executable
 
 Install PyInstaller in the virtual environment, then run the build script from a Bash shell (Git Bash or WSL on Windows):
