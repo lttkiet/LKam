@@ -208,7 +208,8 @@ class FramePipeline:
         scale = max(0.4, min(1.6, w / 1000.0))
         while True:
             thickness = max(1, int(round(scale * 2)))
-            padding = margin + thickness + 2
+            outline_px = max(1, int(round(scale * 2)))
+            padding = margin + thickness + outline_px + 2
             max_w = max(1, w - 2 * padding)
             max_h = max(1, h - 2 * padding)
             lines: list[str] = []
@@ -236,32 +237,38 @@ class FramePipeline:
         top = pos.startswith("top")
         left = pos.endswith("left")
         cursor_y = padding if top else h - padding - total_h
+        mask = np.zeros((h, w), dtype=np.uint8)
         for line, ((line_w, line_h), baseline) in zip(lines, metrics):
             x = padding if left else w - padding - line_w
             y = cursor_y + line_h
             x = max(padding, min(w - padding - line_w, x))
             y = max(line_h, min(h - padding - baseline, y))
             cv2.putText(
-                frame_bgr,
+                mask,
                 line,
                 (x, y),
                 font,
                 scale,
-                (0, 0, 0),
-                thickness + 2,
-                cv2.LINE_AA,
-            )
-            cv2.putText(
-                frame_bgr,
-                line,
-                (x, y),
-                font,
-                scale,
-                (255, 255, 255),
+                255,
                 thickness,
                 cv2.LINE_AA,
             )
             cursor_y += line_h + baseline + gap
+        kernel_size = 2 * outline_px + 1
+        kernel = np.ones((kernel_size, kernel_size), dtype=np.uint8)
+        outline = cv2.dilate(mask, kernel, iterations=1)
+        outline_idx = outline > 0
+        if np.any(outline_idx):
+            alpha = (outline[outline_idx].astype(np.float32) / 255.0)[:, None]
+            frame_bgr[outline_idx] = (
+                frame_bgr[outline_idx].astype(np.float32) * (1.0 - alpha)
+            ).astype(np.uint8)
+        fill_idx = mask > 0
+        if np.any(fill_idx):
+            alpha = (mask[fill_idx].astype(np.float32) / 255.0)[:, None]
+            frame_bgr[fill_idx] = (
+                frame_bgr[fill_idx].astype(np.float32) * (1.0 - alpha) + 255.0 * alpha
+            ).astype(np.uint8)
         return frame_bgr
 
     def _record_frame_timing(self) -> None:

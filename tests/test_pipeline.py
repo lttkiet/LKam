@@ -104,6 +104,34 @@ class TestPipeline(unittest.TestCase):
                 self.assertLess(int(decoded[:, -1].max()), 25, position)
                 pipeline.close()
 
+    def test_overlay_outline_matches_text_outline(self):
+        if cv2 is None or np is None:
+            self.skipTest("opencv not available")
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = AppConfig(enable_vcam=False, output_dir=Path(tmp))
+            settings = StreamSettings(
+                width=720,
+                height=480,
+                overlay_text="fgfgfg test text",
+                overlay_position="bottom-left",
+            )
+            pipeline = FramePipeline(cfg, settings)
+            frame = np.full((480, 720, 3), 128, dtype=np.uint8)
+            rendered = pipeline._apply_overlay(frame)
+            white = rendered.min(axis=2) > 200
+            dark = rendered.max(axis=2) < 40
+            wy, wx = np.where(white)
+            dy, dx = np.where(dark)
+            self.assertGreater(len(wx), 0)
+            self.assertGreater(len(dx), 0)
+            left_outline = int(wx.min() - dx.min())
+            right_outline = int(dx.max() - wx.max())
+            top_outline = int(wy.min() - dy.min())
+            bottom_outline = int(dy.max() - wy.max())
+            self.assertLessEqual(abs(left_outline - right_outline), 2)
+            self.assertLessEqual(abs(top_outline - bottom_outline), 2)
+            pipeline.close()
+
 
 if __name__ == "__main__":
     unittest.main()
