@@ -1,4 +1,4 @@
-"""Native cross-platform PySide6 desktop UI for Android Webcam."""
+"""Native cross-platform PySide6 desktop UI for LKam."""
 
 from __future__ import annotations
 
@@ -238,7 +238,7 @@ class MainWindow(QMainWindow):
         self._pending_frame: tuple[bytes, int, int] | None = None
         self._frame_signal_pending = False
 
-        self.setWindowTitle("Android Webcam")
+        self.setWindowTitle("LKam")
         self.resize(1220, 760)
         self.setStyleSheet(DARK_STYLE)
 
@@ -271,7 +271,7 @@ class MainWindow(QMainWindow):
 
         # Header
         header = QHBoxLayout()
-        title = QLabel("Android Webcam")
+        title = QLabel("LKam")
         title.setObjectName("Title")
         header.addWidget(title)
         header.addStretch()

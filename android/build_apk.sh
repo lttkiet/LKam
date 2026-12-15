@@ -31,14 +31,14 @@ mkdir -p "$OUT_DIR/classes" "$OUT_DIR/dex"
 "$JAVAC_BIN" -source 1.8 -target 1.8 -Xlint:-options \
   -classpath "$PLATFORM_JAR" \
   -d "$OUT_DIR/classes" \
-  "$SCRIPT_DIR/src/com/lkultility/androidwebcam/MainActivity.java"
+  "$SCRIPT_DIR/src/com/lkultility/lkam/MainActivity.java"
 
 # 2. Convert .class files to Dalvik DEX
 "$BUILD_TOOLS/d8" \
   --min-api 24 \
   --lib "$PLATFORM_JAR" \
   --output "$OUT_DIR/dex" \
-  "$OUT_DIR/classes/com/lkultility/androidwebcam/"*.class
+  "$OUT_DIR/classes/com/lkultility/lkam/"*.class
 
 # 3. Package AndroidManifest.xml into unaligned APK
 "$BUILD_TOOLS/aapt2" link \
@@ -69,7 +69,7 @@ fi
   --ks "$KEYSTORE" \
   --ks-pass pass:android \
   --key-pass pass:android \
-  --out "$SCRIPT_DIR/android-webcam.apk" \
+  --out "$SCRIPT_DIR/lkam.apk" \
   "$OUT_DIR/aligned.apk"
 
-echo "Built: $SCRIPT_DIR/android-webcam.apk"
+echo "Built: $SCRIPT_DIR/lkam.apk"

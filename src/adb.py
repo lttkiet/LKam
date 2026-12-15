@@ -132,8 +132,8 @@ def remove_reverse_tunnel(port: int, serial: str | None = None) -> tuple[bool, s
 
 
 def launch_native_app(serial: str | None = None) -> tuple[bool, str]:
-    """Launch the native Android Webcam app if installed."""
+    """Launch the native LKam app if installed."""
     return _run_adb(
-        ["shell", "am", "start", "-n", "com.lkultility.androidwebcam/.MainActivity"],
+        ["shell", "am", "start", "-n", "com.lkultility.lkam/.MainActivity"],
         serial=serial,
     )

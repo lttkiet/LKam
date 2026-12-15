@@ -1,1 +1,1 @@
-"""Android Webcam — use an Android phone as a cross-platform virtual webcam."""
+"""LKam — use an Android phone as a cross-platform virtual webcam."""

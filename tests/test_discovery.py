@@ -15,6 +15,7 @@ class TestDiscovery(unittest.TestCase):
         svc._sock = sock
         svc._stop_event.clear()
         import threading
+
         t = threading.Thread(target=svc._serve_loop, daemon=True)
         t.start()
         try:
@@ -24,7 +25,7 @@ class TestDiscovery(unittest.TestCase):
                 client.sendto(DISCOVER_QUERY + b":Pixel_7", ("127.0.0.1", port))
                 data, _ = client.recvfrom(2048)
             reply = json.loads(data.decode("utf-8"))
-            self.assertEqual(reply["service"], "android-webcam")
+            self.assertEqual(reply["service"], "lkam")
             self.assertEqual(reply["h264_port"], 9000)
             self.assertEqual(reply["control_port"], 9001)
             phones = svc.get_discovered_phones()

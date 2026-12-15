@@ -1,4 +1,4 @@
-"""Native receiver & discovery coordinator for Android Webcam."""
+"""Native receiver & discovery coordinator for LKam."""
 
 from __future__ import annotations
 

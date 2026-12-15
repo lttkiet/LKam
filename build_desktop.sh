@@ -27,13 +27,13 @@ fi
   --clean \
   --onefile \
   --windowed \
-  --name android-webcam \
+  --name lkam \
   --paths "$SCRIPT_DIR" \
   --collect-all pyvirtualcam \
   --collect-all av \
   run.py
 
-OUTPUT="$SCRIPT_DIR/dist/android-webcam"
+OUTPUT="$SCRIPT_DIR/dist/lkam"
 if [[ "${OS:-}" == "Windows_NT" ]]; then
   OUTPUT="$OUTPUT.exe"
 fi

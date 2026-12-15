@@ -1,4 +1,4 @@
-"""UDP LAN auto-discovery and two-sided confirmation for Android Webcam."""
+"""UDP LAN auto-discovery and two-sided confirmation for LKam."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ import time
 
 from .network import get_lan_ips
 
-DISCOVER_QUERY = b"ANDROID_WEBCAM_DISCOVER"
+DISCOVER_QUERY = b"LKAM_DISCOVER"
 PHONE_LISTEN_PORT = 9003
 
 
@@ -112,7 +112,7 @@ class DiscoveryService:
         lan_ips = get_lan_ips()
         payload = json.dumps(
             {
-                "service": "android-webcam-connect",
+                "service": "lkam-connect",
                 "hostname": socket.gethostname(),
                 "host": lan_ips[0] if lan_ips else "127.0.0.1",
                 "h264_port": self.h264_port,
@@ -125,7 +125,7 @@ class DiscoveryService:
         except OSError:
             return False
 
-    def _build_reply(self, service_name: str = "android-webcam") -> bytes:
+    def _build_reply(self, service_name: str = "lkam") -> bytes:
         lan_ips = get_lan_ips()
         payload = {
             "service": service_name,
@@ -144,7 +144,7 @@ class DiscoveryService:
                 break
             try:
                 self._sock.sendto(
-                    self._build_reply("android-webcam-beacon"),
+                    self._build_reply("lkam-beacon"),
                     ("255.255.255.255", PHONE_LISTEN_PORT),
                 )
             except OSError:
@@ -175,10 +175,10 @@ class DiscoveryService:
                         "pending_confirm": addr[0] not in self._approved_ips,
                     }
                 try:
-                    self._sock.sendto(self._build_reply("android-webcam"), addr)
+                    self._sock.sendto(self._build_reply("lkam"), addr)
                 except OSError:
                     pass
-            elif text.startswith("ANDROID_WEBCAM_PHONE:"):
+            elif text.startswith("LKAM_PHONE:"):
                 phone_name = text.split(":", 1)[1].strip() or "Android Phone"
                 with self._lock:
                     self._phones[addr[0]] = {

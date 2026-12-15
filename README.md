@@ -1,4 +1,4 @@
-# Android Webcam
+# LKam
 
 Use your Android phone's camera as a cross-platform virtual webcam on **Linux** and **Windows**, over **USB (ADB)**, **Wi-Fi**, or **Bluetooth** (Linux desktop only) - powered by a native Android H.264 app and a native PySide6 desktop app.
 
@@ -13,7 +13,7 @@ Use your Android phone's camera as a cross-platform virtual webcam on **Linux** 
   - Fixed live video preview with **drag-to-pan** and **scroll-wheel zoom**, plus independently scrollable controls.
   - Real-time desktop image processing in OpenCV: **Brightness, Contrast, Saturation, Digital Zoom + Pan X/Y, Sharpness, Grayscale, Flip H/V, Rotate (aspect-ratio preserved)**.
   - **Virtual Webcam Output** via `pyvirtualcam` (Linux `v4l2loopback`, Windows OBS Virtual Camera / Unity Capture).
-  - **Snapshot & Recording**: Save `.jpg` snapshots and `.mp4` video recordings to `~/Videos/AndroidWebcam`.
+  - **Snapshot & Recording**: Save `.jpg` snapshots and `.mp4` video recordings to `~/Videos/LKam`.
 
 > **Bluetooth note:** the desktop RFCOMM listener uses Python's `AF_BLUETOOTH` socket API, which is available on Linux only (Windows Python does not support it). The PC must expose an SPP/RFCOMM service on channel 4 (for example via BlueZ `sdptool`, possibly requiring root permissions) and be paired with the phone.
 
@@ -39,7 +39,7 @@ pip install -r requirements.txt
   sudo apt install v4l2loopback-dkms
   # openSUSE
   # sudo zypper install v4l2loopback-kmp-default v4l2loopback-utils
-  sudo modprobe v4l2loopback devices=1 video_nr=2 card_label="AndroidWebcam" exclusive_caps=1
+  sudo modprobe v4l2loopback devices=1 video_nr=2 card_label="LKam" exclusive_caps=1
   ```
 - **Windows**:
   Install [OBS Studio](https://obsproject.com/) (28+ includes OBS Virtual Camera) or [Unity Capture](https://github.com/schellingb/UnityCapture).
@@ -51,7 +51,7 @@ Requires Android SDK (`platforms;android-34`, `build-tools;35.0.0` or `34.0.0`) 
 ```bash
 cd android
 ./build_apk.sh
-adb install -r android-webcam.apk
+adb install -r lkam.apk
 ```
 
 ## Usage
@@ -77,7 +77,7 @@ pip install pyinstaller
 ./build_desktop.sh
 ```
 
-The executable is written to `dist/` (`android-webcam` on Linux, `android-webcam.exe` on Windows).
+The executable is written to `dist/` (`lkam` on Linux, `lkam.exe` on Windows).
 
 ## Running Tests
 

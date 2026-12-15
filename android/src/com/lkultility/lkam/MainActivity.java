@@ -1,4 +1,4 @@
-package com.lkultility.androidwebcam;
+package com.lkultility.lkam;
 
 import android.Manifest;
 import android.app.Activity;
@@ -175,7 +175,7 @@ public class MainActivity extends Activity {
         header.setGravity(Gravity.CENTER_VERTICAL);
 
         TextView title = new TextView(this);
-        title.setText("Android Webcam");
+        title.setText("LKam");
         title.setTextColor(Color.WHITE);
         title.setTextSize(20);
         LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
@@ -594,7 +594,7 @@ public class MainActivity extends Activity {
             try (DatagramSocket ds = new DatagramSocket()) {
                 ds.setBroadcast(true);
                 ds.setSoTimeout(1500);
-                byte[] query = ("ANDROID_WEBCAM_DISCOVER:" + android.os.Build.MODEL).getBytes("UTF-8");
+                byte[] query = ("LKAM_DISCOVER:" + android.os.Build.MODEL).getBytes("UTF-8");
 
                 // Broadcast to 255.255.255.255 and active interface subnet broadcasts
                 try {
@@ -623,7 +623,7 @@ public class MainActivity extends Activity {
                         ds.receive(pkt);
                         String json = new String(pkt.getData(), 0, pkt.getLength(), "UTF-8");
                         JSONObject obj = new JSONObject(json);
-                        if ("android-webcam".equals(obj.optString("service"))) {
+                        if ("lkam".equals(obj.optString("service"))) {
                             String ip = obj.optString("host", pkt.getAddress().getHostAddress());
                             String name = obj.optString("hostname", ip);
                             boolean dup = false;
@@ -697,18 +697,18 @@ public class MainActivity extends Activity {
                     String json = new String(pkt.getData(), 0, pkt.getLength(), "UTF-8");
                     JSONObject obj = new JSONObject(json);
                     String svc = obj.optString("service");
-                    if ("android-webcam-connect".equals(svc) || "android-webcam-beacon".equals(svc)) {
+                    if ("lkam-connect".equals(svc) || "lkam-beacon".equals(svc)) {
                         String ip = obj.optString("host", pkt.getAddress().getHostAddress());
                         String name = obj.optString("hostname", ip);
                         // Reply so desktop sees this phone too
-                        byte[] announce = ("ANDROID_WEBCAM_PHONE:" + android.os.Build.MODEL).getBytes("UTF-8");
+                        byte[] announce = ("LKAM_PHONE:" + android.os.Build.MODEL).getBytes("UTF-8");
                         try {
                             s.send(new DatagramPacket(announce, announce.length, pkt.getAddress(), DISCOVERY_PORT));
                         } catch (Exception ignored) {}
-                        if ("android-webcam-connect".equals(svc) || hostInput.getText().toString().trim().isEmpty()) {
+                        if ("lkam-connect".equals(svc) || hostInput.getText().toString().trim().isEmpty()) {
                             runOnUiThread(() -> {
                                 if (transportMode == MODE_WIFI) {
-                                    if ("android-webcam-connect".equals(svc)) lastPromptedHost = "";
+                                    if ("lkam-connect".equals(svc)) lastPromptedHost = "";
                                     promptConfirmDesktop(ip, name);
                                 }
                             });

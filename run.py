@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CLI entrypoint for Android Webcam (native Android app + native PySide6 desktop app)."""
+"""CLI entrypoint for LKam (native Android app + native PySide6 desktop app)."""
 
 from __future__ import annotations
 
@@ -20,14 +20,40 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Use an Android phone as a virtual webcam over USB (ADB), Wi-Fi, or Bluetooth."
     )
-    parser.add_argument("--width", type=int, default=854, help="Target webcam width (default: 854)")
-    parser.add_argument("--height", type=int, default=480, help="Target webcam height (default: 480)")
+    parser.add_argument(
+        "--width", type=int, default=854, help="Target webcam width (default: 854)"
+    )
+    parser.add_argument(
+        "--height", type=int, default=480, help="Target webcam height (default: 480)"
+    )
     parser.add_argument("--fps", type=int, default=30, help="Target FPS (default: 30)")
-    parser.add_argument("--no-vcam", action="store_true", help="Disable virtual webcam output (preview/record only)")
-    parser.add_argument("--vcam-device", type=str, default=None, help="Explicit virtual camera device (e.g. /dev/video2)")
-    parser.add_argument("--output-dir", type=Path, default=None, help="Directory for snapshots and MP4 recordings")
-    parser.add_argument("--adb", action="store_true", help="Automatically set up ADB USB reverse tunnel and launch phone app")
-    parser.add_argument("--headless", action="store_true", help="Run receiver without opening the PySide6 desktop window")
+    parser.add_argument(
+        "--no-vcam",
+        action="store_true",
+        help="Disable virtual webcam output (preview/record only)",
+    )
+    parser.add_argument(
+        "--vcam-device",
+        type=str,
+        default=None,
+        help="Explicit virtual camera device (e.g. /dev/video2)",
+    )
+    parser.add_argument(
+        "--output-dir",
+        type=Path,
+        default=None,
+        help="Directory for snapshots and MP4 recordings",
+    )
+    parser.add_argument(
+        "--adb",
+        action="store_true",
+        help="Automatically set up ADB USB reverse tunnel and launch phone app",
+    )
+    parser.add_argument(
+        "--headless",
+        action="store_true",
+        help="Run receiver without opening the PySide6 desktop window",
+    )
     return parser.parse_args()
 
 
@@ -39,9 +65,11 @@ def run_headless(
     server.start_sync()
     lan_ips = get_lan_ips()
     print("=" * 60)
-    print(" Android Webcam Native Receiver (Headless)")
+    print(" LKam Native Receiver (Headless)")
     print("=" * 60)
-    print(f" Native App (H264) : {lan_ips[0] if lan_ips else '127.0.0.1'}:{config.h264_port} (Wi-Fi) | 127.0.0.1:{config.h264_port} (USB)")
+    print(
+        f" Native App (H264) : {lan_ips[0] if lan_ips else '127.0.0.1'}:{config.h264_port} (Wi-Fi) | 127.0.0.1:{config.h264_port} (USB)"
+    )
     if server._h264_receiver and server._h264_receiver.bt_active:
         print(f" Native App (BT)   : Bluetooth RFCOMM channel {config.bt_channel}")
     print(f" Output Directory  : {config.output_dir}")
@@ -51,9 +79,15 @@ def run_headless(
         ok, msg = adb.setup_reverse_tunnel(config.h264_port)
         adb.setup_reverse_tunnel(config.control_port)
         if ok:
-            print(f"[ADB] Reverse tunnels active: :{config.h264_port} (H.264), :{config.control_port} (Control)")
+            print(
+                f"[ADB] Reverse tunnels active: :{config.h264_port} (H.264), :{config.control_port} (Control)"
+            )
             launched, launch_msg = adb.launch_native_app()
-            print("[ADB] Launched native Android Webcam app." if launched else f"[ADB] Tunnels ready ({launch_msg})")
+            print(
+                "[ADB] Launched native LKam app."
+                if launched
+                else f"[ADB] Tunnels ready ({launch_msg})"
+            )
         else:
             print(f"[ADB] Could not set up USB tunnel: {msg}")
 
@@ -65,7 +99,7 @@ def run_headless(
     try:
         stop_event.wait()
     finally:
-        print("\nShutting down Android Webcam...")
+        print("\nShutting down LKam...")
         server.stop_sync()
 
 

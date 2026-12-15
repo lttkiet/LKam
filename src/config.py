@@ -1,4 +1,4 @@
-"""Configuration and shared stream state for Android Webcam."""
+"""Configuration and shared stream state for LKam."""
 
 from __future__ import annotations
 
@@ -35,9 +35,7 @@ class AppConfig:
     fps: int = 30
     enable_vcam: bool = True
     vcam_device: str | None = None
-    output_dir: Path = field(
-        default_factory=lambda: Path.home() / "Videos" / "AndroidWebcam"
-    )
+    output_dir: Path = field(default_factory=lambda: Path.home() / "Videos" / "LKam")
 
 
 @dataclass
