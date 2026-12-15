@@ -122,6 +122,7 @@ public class MainActivity extends Activity {
     private volatile boolean switchingCamera = false;
     private volatile boolean resumeStreamAfterOpen = false;
     private volatile boolean paused = false;
+    private volatile boolean desiredStreaming = false;
     private boolean useFront = false;
     private boolean torchOn = false;
     private int resIndex = 1; // 0=360p, 1=480p, 2=720p, 3=1080p
@@ -136,24 +137,38 @@ public class MainActivity extends Activity {
     private Size captureSize = new Size(854, 480);
     private Range<Integer> bestFpsRange = new Range<>(30, 30);
 
+    private boolean hasCameraPermission() {
+        return checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private void requestCameraPermission() {
+        if (!hasCameraPermission()) {
+            requestPermissions(new String[]{Manifest.permission.CAMERA}, REQ_CAMERA);
+        }
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         buildUi();
-
-        if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(new String[]{Manifest.permission.CAMERA}, REQ_CAMERA);
-        }
     }
 
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
         boolean granted = grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED;
-        if (requestCode == REQ_CAMERA && granted) {
-            if (textureView.isAvailable()) {
-                openCameraPreviewOnly();
+        if (requestCode == REQ_CAMERA) {
+            if (granted) {
+                if (textureView.isAvailable()) {
+                    openCameraPreviewOnly();
+                }
+                if (desiredStreaming && !streaming.get() && !resumeStreamAfterOpen) {
+                    startStreaming();
+                }
+            } else {
+                desiredStreaming = false;
+                setUiStatus("Camera permission denied", "#EF4444");
             }
         } else if (requestCode == REQ_BT) {
             if (granted) {
@@ -209,6 +224,11 @@ public class MainActivity extends Activity {
         root.addView(techText, techLp);
 
         textureView = new TextureView(this);
+        textureView.setOnClickListener(v -> {
+            if (!hasCameraPermission()) {
+                requestCameraPermission();
+            }
+        });
         LinearLayout.LayoutParams tvLp = new LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f);
         root.addView(textureView, tvLp);
@@ -326,8 +346,13 @@ public class MainActivity extends Activity {
         paused = false;
         startBgThread();
         startControlClient();
+        if (!hasCameraPermission()) {
+            setUiStatus("Tap preview to allow camera", "#F59E0B");
+        }
         if (textureView.isAvailable()) {
-            openCameraPreviewOnly();
+            if (hasCameraPermission()) {
+                openCameraPreviewOnly();
+            }
         } else {
             textureView.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
                 @Override
@@ -355,6 +380,7 @@ public class MainActivity extends Activity {
             setScreenOff(false);
         }
         paused = true;
+        desiredStreaming = false;
         stopWifiListener();
         stopControlClient();
         stopStreaming();
@@ -435,7 +461,10 @@ public class MainActivity extends Activity {
     }
 
     private void openCameraPreviewOnly() {
-        if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) return;
+        if (!hasCameraPermission()) {
+            setUiStatus("Tap preview to allow camera", "#F59E0B");
+            return;
+        }
         closeCamera();
         try {
             CameraManager mgr = (CameraManager) getSystemService(Context.CAMERA_SERVICE);
@@ -1124,6 +1153,7 @@ public class MainActivity extends Activity {
                 boolean wantFront = "user".equals(facing);
                 boolean wantTorch = obj.optBoolean("torch", torchOn);
                 boolean wantStream = obj.optBoolean("streaming", streaming.get());
+                desiredStreaming = wantStream;
 
                 int nextResIndex = resIndex;
                 for (int i = 0; i < resolutions.length; i++) {
@@ -1155,8 +1185,15 @@ public class MainActivity extends Activity {
                     targetFps = Math.max(5, Math.min(60, fps));
                     useFront = wantFront;
                     openCameraPreviewOnly();
+                    if (wantStream && !hasCameraPermission()) {
+                        requestCameraPermission();
+                    }
                 } else if (wantStream && !streaming.get()) {
-                    startStreaming();
+                    if (!hasCameraPermission()) {
+                        requestCameraPermission();
+                    } else {
+                        startStreaming();
+                    }
                 } else if (!wantStream && streaming.get()) {
                     stopStreaming();
                 }

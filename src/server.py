@@ -56,6 +56,11 @@ class WebcamServer:
     def local_camera_active(self) -> bool:
         return self._local_camera.active
 
+    def phone_control_clients(self) -> int:
+        if self._h264_receiver is None:
+            return 0
+        return self._h264_receiver.control_clients
+
     def local_camera_status(self) -> dict:
         return self._local_camera.status()
 
