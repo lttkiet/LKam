@@ -1,6 +1,7 @@
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from src.config import AppConfig, StreamSettings
 from src.pipeline import FramePipeline, cv2, np
@@ -167,6 +168,145 @@ class TestPipeline(unittest.TestCase):
                 np.frombuffer(software_handled, dtype=np.uint8), cv2.IMREAD_COLOR
             )
             self.assertGreater(float(decoded_sw.mean()), float(frame.mean()) * 1.5)
+            pipeline.close()
+
+    def test_face_target_prefers_largest_face_and_roi(self):
+        if cv2 is None or np is None:
+            self.skipTest("opencv not available")
+        faces = np.array(
+            [
+                [10, 10, 30, 30, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0.9],
+                [100, 50, 80, 80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0.8],
+            ],
+            dtype=np.float32,
+        )
+        box = FramePipeline._largest_face_box(faces, 320, 240)
+        self.assertIsNotNone(box)
+        assert box is not None
+        self.assertAlmostEqual(box[0], 100 / 320, places=3)
+        self.assertAlmostEqual(box[1], 50 / 240, places=3)
+        self.assertAlmostEqual(box[2], 80 / 320, places=3)
+        self.assertAlmostEqual(box[3], 80 / 240, places=3)
+        frame = np.full((240, 320, 3), 128, dtype=np.uint8)
+        for y in range(5, 60, 10):
+            for x in range(5, 80, 10):
+                if (x // 10 + y // 10) % 2 == 0:
+                    frame[y : y + 10, x : x + 10] = 255
+        face_roi = (0.0, 0.0, 0.25, 0.25)
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = AppConfig(enable_vcam=False, output_dir=Path(tmp))
+            pipeline = FramePipeline(cfg, StreamSettings(width=320, height=240))
+            face_score = pipeline._focus_sharpness(frame, face_roi)
+            center_score = pipeline._focus_sharpness(frame)
+            self.assertGreater(face_score, center_score * 5.0)
+            pipeline.close()
+
+    def test_face_box_is_drawn_only_in_preview(self):
+        if cv2 is None or np is None:
+            self.skipTest("opencv not available")
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = AppConfig(enable_vcam=False, output_dir=Path(tmp))
+            settings = StreamSettings(
+                width=320,
+                height=240,
+                focus_mode="software_auto",
+                focus_target="face",
+            )
+            pipeline = FramePipeline(cfg, settings)
+            pipeline.set_manual_hardware_support(
+                {"exposure": True, "balance": True, "focus": True}
+            )
+            preview_frames: list[tuple[bytes, int, int]] = []
+            pipeline.on_rgb_frame = lambda raw, w, h: preview_frames.append((raw, w, h))
+            frame = np.full((240, 320, 3), 128, dtype=np.uint8)
+            with mock.patch.object(
+                pipeline,
+                "_detect_closest_face",
+                return_value=(0.25, 0.25, 0.5, 0.5),
+            ):
+                out_jpeg = pipeline.process_bgr(frame.copy())
+            self.assertEqual(len(preview_frames), 1)
+            raw, w, h = preview_frames[0]
+            preview = np.frombuffer(raw, dtype=np.uint8).reshape(h, w, 3)
+            green = (
+                (preview[:, :, 1] > 200)
+                & (preview[:, :, 0] < 80)
+                & (preview[:, :, 2] < 80)
+            )
+            self.assertTrue(green[60, 80:241].any())
+            self.assertTrue(green[180, 80:241].any())
+            self.assertTrue(green[60:181, 80].any())
+            self.assertTrue(green[60:181, 240].any())
+            decoded = cv2.imdecode(
+                np.frombuffer(out_jpeg, dtype=np.uint8), cv2.IMREAD_COLOR
+            )
+            self.assertFalse(
+                (
+                    (decoded[:, :, 1].astype(int) > 180)
+                    & (decoded[:, :, 0].astype(int) < 100)
+                    & (decoded[:, :, 2].astype(int) < 100)
+                ).any()
+            )
+            pipeline.close()
+
+    def test_face_target_setting_controls_detection(self):
+        if cv2 is None or np is None:
+            self.skipTest("opencv not available")
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = AppConfig(enable_vcam=False, output_dir=Path(tmp))
+            settings = StreamSettings(
+                width=320,
+                height=240,
+                focus_mode="software_auto",
+                focus_target="face",
+            )
+            pipeline = FramePipeline(cfg, settings)
+            pipeline.set_manual_hardware_support(
+                {"exposure": True, "balance": True, "focus": True}
+            )
+            frame = np.zeros((240, 320, 3), dtype=np.uint8)
+            with mock.patch.object(
+                pipeline,
+                "_detect_closest_face",
+                return_value=(0.1, 0.1, 0.3, 0.3),
+            ) as detect:
+                pipeline.process_bgr(frame.copy())
+                self.assertEqual(detect.call_count, 1)
+                self.assertEqual(pipeline.active_focus_target, "face")
+                settings.update({"focus_target": "center"})
+                pipeline.process_bgr(frame.copy())
+                self.assertEqual(detect.call_count, 1)
+                self.assertEqual(pipeline.active_focus_target, "center")
+            pipeline.close()
+
+    def test_software_focus_drives_hardware_only_when_supported(self):
+        if cv2 is None or np is None:
+            self.skipTest("opencv not available")
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = AppConfig(enable_vcam=False, output_dir=Path(tmp))
+            settings = StreamSettings(
+                width=320,
+                height=240,
+                focus_mode="software_auto",
+            )
+            pipeline = FramePipeline(cfg, settings)
+            commands: list[float] = []
+            pipeline.on_focus_command = commands.append
+            frame = np.zeros((240, 320, 3), dtype=np.uint8)
+            for y in range(0, 240, 20):
+                for x in range(0, 320, 20):
+                    if (x // 20 + y // 20) % 2 == 0:
+                        frame[y : y + 20, x : x + 20] = 255
+            pipeline.set_manual_hardware_support(
+                {"exposure": True, "balance": True, "focus": True}
+            )
+            pipeline.process_bgr(frame.copy())
+            self.assertEqual(commands, [0.0])
+            pipeline.set_manual_hardware_support(
+                {"exposure": True, "balance": True, "focus": False}
+            )
+            pipeline.process_bgr(frame.copy())
+            self.assertEqual(commands, [0.0])
             pipeline.close()
 
     def test_overlay_shadow_matches_text_shape(self):

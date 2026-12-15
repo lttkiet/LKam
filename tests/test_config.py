@@ -50,6 +50,7 @@ class TestConfig(unittest.TestCase):
         self.assertEqual(s.exposure_mode, "hardware_auto")
         self.assertEqual(s.balance_mode, "hardware_auto")
         self.assertEqual(s.focus_mode, "hardware_auto")
+        self.assertEqual(s.focus_target, "face")
         updated = s.update(
             {
                 "exposure_mode": "software_auto",
@@ -58,6 +59,7 @@ class TestConfig(unittest.TestCase):
                 "balance_temperature": 6200,
                 "focus_mode": "manual",
                 "focus_value": 25,
+                "focus_target": "center",
             }
         )
         self.assertEqual(updated["exposure_mode"], "software_auto")
@@ -66,18 +68,21 @@ class TestConfig(unittest.TestCase):
         self.assertEqual(updated["exposure_value"], 80)
         self.assertEqual(updated["balance_temperature"], 6200)
         self.assertEqual(updated["focus_value"], 25)
+        self.assertEqual(updated["focus_target"], "center")
         s.update(
             {
                 "exposure_mode": "invalid",
                 "exposure_value": 500,
                 "balance_temperature": 100,
                 "focus_value": -5,
+                "focus_target": "invalid",
             }
         )
         self.assertEqual(s.exposure_mode, "software_auto")
         self.assertEqual(s.exposure_value, 100)
         self.assertEqual(s.balance_temperature, 2000)
         self.assertEqual(s.focus_value, 0)
+        self.assertEqual(s.focus_target, "center")
 
     def test_invalid_updates_are_ignored(self):
         s = StreamSettings()

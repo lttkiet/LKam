@@ -27,6 +27,14 @@ class WebcamServer:
         self._local_camera = LocalCameraSource(pipeline)
         self._phone_capabilities: dict = {"resolutions": [], "fps": []}
         self.on_remote_settings: Callable[[dict], None] | None = None
+        pipeline.on_focus_command = self._on_focus_command
+
+    def _on_focus_command(self, position: float) -> None:
+        if self._local_camera.active:
+            self._local_camera.apply_focus_command(position)
+            return
+        if self._h264_receiver is not None and self._h264_receiver.control_clients > 0:
+            self._h264_receiver.send_focus_command(position)
 
     def notify_settings_changed(self) -> None:
         """Broadcast current settings to connected native Android clients."""
@@ -49,6 +57,7 @@ class WebcamServer:
             self.notify_settings_changed()
             if self.on_remote_settings is not None:
                 self.on_remote_settings(updated)
+        self.pipeline.reset_software_focus()
         self._local_camera.start(
             source,
             self.settings.width,
@@ -99,10 +108,18 @@ class WebcamServer:
             if fps > 0 and fps not in fps_values:
                 fps_values.append(fps)
         fps_values.sort()
+        auto_controls = payload.get("auto_controls")
+        manual_controls = payload.get("manual_controls")
         if resolutions and fps_values:
             self._phone_capabilities = {
                 "resolutions": resolutions,
                 "fps": fps_values,
+                "auto_controls": auto_controls
+                if isinstance(auto_controls, dict)
+                else {},
+                "manual_controls": manual_controls
+                if isinstance(manual_controls, dict)
+                else {},
             }
 
     def local_camera_status(self) -> dict:

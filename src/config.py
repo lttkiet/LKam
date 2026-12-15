@@ -13,6 +13,7 @@ FacingMode = Literal["environment", "user"]
 VALID_ROTATIONS: tuple[int, ...] = (0, 90, 180, 270)
 VALID_FACINGS: tuple[str, ...] = ("environment", "user")
 VALID_FEATURE_MODES: tuple[str, ...] = ("hardware_auto", "software_auto", "manual")
+VALID_FOCUS_TARGETS: tuple[str, ...] = ("face", "center")
 VALID_FRAMINGS: tuple[str, ...] = (
     "fit",
     "fill",
@@ -84,6 +85,7 @@ class StreamSettings:
     balance_temperature: int = 5000
     focus_mode: str = "hardware_auto"
     focus_value: int = 50
+    focus_target: str = "face"
     streaming: bool = False
 
     def __post_init__(self) -> None:
@@ -167,6 +169,8 @@ class StreamSettings:
             self.focus_mode = patch["focus_mode"]
         if "focus_value" in patch and isinstance(patch["focus_value"], int):
             self.focus_value = max(0, min(100, patch["focus_value"]))
+        if "focus_target" in patch and patch["focus_target"] in VALID_FOCUS_TARGETS:
+            self.focus_target = patch["focus_target"]
         if "streaming" in patch and isinstance(patch["streaming"], bool):
             self.streaming = patch["streaming"]
 

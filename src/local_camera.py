@@ -248,6 +248,7 @@ class LocalCameraSource:
         self._source: CameraSource | None = None
         self._error = ""
         self._control_state: tuple | None = None
+        self._focus_command: float | None = None
         self._manual_ranges: dict = {
             "exposure": (0.0, 0.0),
             "balance": (2800.0, 6500.0),
@@ -266,7 +267,7 @@ class LocalCameraSource:
 
     @staticmethod
     def _map_range(
-        value: int, value_lo: float, value_hi: float, lo: float, hi: float
+        value: float, value_lo: float, value_hi: float, lo: float, hi: float
     ) -> float:
         ratio = max(0.0, min(1.0, (value - value_lo) / (value_hi - value_lo)))
         return lo + ratio * (hi - lo)
@@ -346,6 +347,8 @@ class LocalCameraSource:
     def apply_controls(self, settings: dict) -> None:
         state = self._control_signature(settings)
         with self._lock:
+            if settings.get("focus_mode") != "software_auto":
+                self._focus_command = None
             if state == self._control_state:
                 return
             capture = self._capture
@@ -353,6 +356,26 @@ class LocalCameraSource:
                 return
             self._control_state = state
         self._set_capture_controls(capture, settings)
+
+    def apply_focus_command(self, position: float) -> None:
+        with self._lock:
+            self._focus_command = max(0.0, min(100.0, float(position)))
+
+    def _apply_pending_focus(self, capture: Any) -> None:
+        with self._lock:
+            command = self._focus_command
+            self._focus_command = None
+            ranges = dict(self._manual_ranges)
+        if command is None or cv2 is None or capture is None:
+            return
+        focus_prop = getattr(cv2, "CAP_PROP_FOCUS", None)
+        if focus_prop is None:
+            return
+        try:
+            lo, hi = ranges["focus"]
+            capture.set(focus_prop, self._map_range(command, 0, 100, lo, hi))
+        except Exception:
+            pass
 
     def status(self) -> dict:
         with self._lock:
@@ -398,6 +421,7 @@ class LocalCameraSource:
             self._capture = capture
             self._source = source
             self._control_state = self._control_signature(control_settings)
+            self._focus_command = None
             self._error = ""
             self._active = True
             self._stop_event.clear()
@@ -414,6 +438,7 @@ class LocalCameraSource:
         failures = 0
         try:
             while not self._stop_event.is_set():
+                self._apply_pending_focus(capture)
                 ok, frame = capture.read()
                 if self._stop_event.is_set():
                     break
@@ -447,6 +472,8 @@ class LocalCameraSource:
 
     def stop(self) -> None:
         self._stop_event.set()
+        with self._lock:
+            self._focus_command = None
         thread = self._thread
         if thread is not None and thread is not threading.current_thread():
             thread.join(timeout=2.0)

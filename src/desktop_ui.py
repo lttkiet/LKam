@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
 
 from . import adb
 from .config import AppConfig, RESOLUTION_PRESETS, StreamSettings
+from .face_detector import face_detection_available
 from .local_camera import (
     discover_local_cameras,
     parse_camera_source,
@@ -353,12 +354,13 @@ class MainWindow(QMainWindow):
         self._manual_support = {
             "exposure": True,
             "balance": True,
-            "focus": True,
+            "focus": False,
         }
         self._frame_lock = threading.Lock()
         self._pending_frame: tuple[bytes, int, int] | None = None
         self._frame_signal_pending = False
         self._body_vertical: bool | None = None
+        self._face_detection_available = face_detection_available()
 
         self.setWindowTitle("LKam")
         self._fit_to_screen()
@@ -729,6 +731,21 @@ class MainWindow(QMainWindow):
                     50,
                     lambda v: self._apply_patch({"focus_value": v}),
                 )
+                self.focus_target_widget = QWidget()
+                row_target = QHBoxLayout(self.focus_target_widget)
+                row_target.setContentsMargins(0, 0, 0, 0)
+                row_target.addWidget(QLabel("Focus Target"))
+                self.cmb_focus_target = QComboBox()
+                for label, value in (
+                    ("Closest Face", "face"),
+                    ("Center", "center"),
+                ):
+                    self.cmb_focus_target.addItem(label, value)
+                self.cmb_focus_target.currentIndexChanged.connect(
+                    self._on_focus_target_changed
+                )
+                row_target.addWidget(self.cmb_focus_target, stretch=1)
+                lay.addWidget(self.focus_target_widget)
 
         # Transform
         row_tr = QGridLayout()
@@ -912,6 +929,13 @@ class MainWindow(QMainWindow):
         if isinstance(value, str):
             self._apply_patch({key: value})
 
+    def _on_focus_target_changed(self, _index: int = 0) -> None:
+        if self._syncing_ui:
+            return
+        value = self.cmb_focus_target.currentData()
+        if isinstance(value, str):
+            self._apply_patch({"focus_target": value})
+
     def _apply_patch(self, patch: dict) -> None:
         self.settings.update(patch)
         self.server.notify_settings_changed()
@@ -998,6 +1022,15 @@ class MainWindow(QMainWindow):
             self.sld_balance_temp.setValue(s.balance_temperature)
             self.sld_exposure_value.setValue(s.exposure_value)
             self.sld_focus_value.setValue(s.focus_value)
+            for i in range(self.cmb_focus_target.count()):
+                if self.cmb_focus_target.itemData(i) == s.focus_target:
+                    self.cmb_focus_target.setCurrentIndex(i)
+                    break
+            self.focus_target_widget.setVisible(
+                s.focus_mode == "software_auto"
+                and self._manual_support["focus"]
+                and self._face_detection_available
+            )
             self.btn_flip_h.setChecked(s.flip_h)
             self.btn_flip_v.setChecked(s.flip_v)
             self.btn_rotate.setText(f"Rotate {s.rotation}°")
@@ -1571,19 +1604,21 @@ class MainWindow(QMainWindow):
         if self._selected_source().get("type") == "phone":
             phone_caps = st.get("phone_capabilities") or {}
             if phone_caps.get("resolutions") and phone_caps.get("fps"):
+                auto_controls = phone_caps.get("auto_controls") or {
+                    "auto_white_balance": True,
+                    "auto_exposure": True,
+                    "auto_focus": True,
+                }
+                manual_controls = phone_caps.get("manual_controls") or {
+                    "exposure": {"supported": True},
+                    "balance": {"supported": True},
+                    "focus": {"supported": True},
+                }
                 self._apply_capabilities(
                     phone_caps.get("resolutions") or [],
                     phone_caps.get("fps") or [],
-                    {
-                        "auto_white_balance": True,
-                        "auto_exposure": True,
-                        "auto_focus": True,
-                    },
-                    {
-                        "exposure": {"supported": True},
-                        "balance": {"supported": True},
-                        "focus": {"supported": True},
-                    },
+                    auto_controls,
+                    manual_controls,
                 )
         local_active = bool(st.get("local_camera_active"))
         local_source = st.get("local_camera_source")

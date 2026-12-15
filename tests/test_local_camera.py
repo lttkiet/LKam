@@ -45,6 +45,10 @@ def _fake_cv2():
         CAP_PROP_FRAME_WIDTH=3,
         CAP_PROP_FRAME_HEIGHT=4,
         CAP_PROP_FPS=5,
+        CAP_PROP_AUTO_WB=17,
+        CAP_PROP_AUTO_EXPOSURE=21,
+        CAP_PROP_AUTOFOCUS=29,
+        CAP_PROP_FOCUS=28,
         CAP_DSHOW=700,
         CAP_AVFOUNDATION=1200,
     )
@@ -89,6 +93,21 @@ class TestLocalCamera(unittest.TestCase):
             source.stop()
         self.assertFalse(source.active)
         self.assertTrue(_FakeCapture.instances[0].released)
+
+    def test_software_focus_command_sets_capture_focus(self):
+        pipeline = _RecordingPipeline()
+        source = LocalCameraSource(pipeline)
+        with mock.patch.object(local_camera, "cv2", _fake_cv2()):
+            source.start(0, settings={"focus_mode": "software_auto"})
+            try:
+                capture = _FakeCapture.instances[0]
+                source.apply_focus_command(100.0)
+                deadline = time.monotonic() + 2.0
+                while capture.settings.get(28) != 255.0 and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                self.assertEqual(capture.settings.get(28), 255.0)
+            finally:
+                source.stop()
 
     def test_open_failure_raises_and_records_error(self):
         source = LocalCameraSource(_RecordingPipeline())

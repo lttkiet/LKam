@@ -224,10 +224,7 @@ class H264Receiver:
         self.active_transport = transport
         self.active_peer = peer
 
-    def send_settings(self, settings_dict: dict) -> None:
-        """Broadcast updated settings as a JSON line to connected native Android clients."""
-        self._latest_settings = dict(settings_dict)
-        line = (json.dumps(settings_dict) + "\n").encode("utf-8")
+    def _broadcast_control_line(self, line: bytes) -> None:
         with self._ctrl_lock:
             dead: list[socket.socket] = []
             for conn in self._ctrl_clients:
@@ -241,6 +238,19 @@ class H264Receiver:
                     conn.close()
                 except OSError:
                     pass
+
+    def send_settings(self, settings_dict: dict) -> None:
+        """Broadcast updated settings as a JSON line to connected native Android clients."""
+        self._latest_settings = dict(settings_dict)
+        line = (json.dumps(settings_dict) + "\n").encode("utf-8")
+        self._broadcast_control_line(line)
+
+    def send_focus_command(self, position: float) -> None:
+        line = (
+            json.dumps({"type": "focus_command", "position": round(float(position), 3)})
+            + "\n"
+        ).encode("utf-8")
+        self._broadcast_control_line(line)
 
     def _ctrl_accept_loop(self) -> None:
         while not self._stop_event.is_set() and self._ctrl_sock is not None:

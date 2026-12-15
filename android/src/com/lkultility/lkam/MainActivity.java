@@ -134,6 +134,7 @@ public class MainActivity extends Activity {
     private int balanceTemperature = 5000;
     private String focusMode = "hardware_auto";
     private int focusValue = 50;
+    private float softwareFocusPosition = 50f;
     private float minFocusDistance = 0f;
     private int desiredWidth = 854;
     private int desiredHeight = 480;
@@ -610,9 +611,11 @@ public class MainActivity extends Activity {
             builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO);
         } else {
             builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF);
-            if ("manual".equals(focusMode) && minFocusDistance > 0f) {
-                float distance = (Math.max(0, Math.min(100, focusValue)) / 100f) * minFocusDistance;
-                builder.set(CaptureRequest.LENS_FOCUS_DISTANCE, distance);
+            if (minFocusDistance > 0f) {
+                float position = "manual".equals(focusMode)
+                    ? Math.max(0, Math.min(100, focusValue))
+                    : Math.max(0f, Math.min(100f, softwareFocusPosition));
+                builder.set(CaptureRequest.LENS_FOCUS_DISTANCE, (position / 100f) * minFocusDistance);
             }
         }
         builder.set(CaptureRequest.FLASH_MODE,
@@ -1231,10 +1234,35 @@ public class MainActivity extends Activity {
             if (fpsSet.isEmpty()) fpsSet.add(30);
             JSONArray fpsArr = new JSONArray();
             for (int f : fpsSet) fpsArr.put(f);
+            boolean focusSupported = false;
+            Float minFocus = cc.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE);
+            if (minFocus != null && minFocus > 0f) focusSupported = true;
+            JSONObject autoControls = new JSONObject();
+            autoControls.put("auto_white_balance", true);
+            autoControls.put("auto_exposure", true);
+            autoControls.put("auto_focus", focusSupported);
+            JSONObject focusManual = new JSONObject();
+            focusManual.put("supported", focusSupported);
+            focusManual.put("min", 0);
+            focusManual.put("max", 100);
+            JSONObject exposureManual = new JSONObject();
+            exposureManual.put("supported", true);
+            exposureManual.put("min", 0);
+            exposureManual.put("max", 100);
+            JSONObject balanceManual = new JSONObject();
+            balanceManual.put("supported", true);
+            balanceManual.put("min", 2000);
+            balanceManual.put("max", 10000);
+            JSONObject manualControls = new JSONObject();
+            manualControls.put("exposure", exposureManual);
+            manualControls.put("balance", balanceManual);
+            manualControls.put("focus", focusManual);
             JSONObject obj = new JSONObject();
             obj.put("type", "capabilities");
             obj.put("resolutions", resArr);
             obj.put("fps", fpsArr);
+            obj.put("auto_controls", autoControls);
+            obj.put("manual_controls", manualControls);
             return obj.toString();
         } catch (Exception e) {
             return null;
@@ -1261,6 +1289,21 @@ public class MainActivity extends Activity {
         try {
             final JSONObject obj = new JSONObject(jsonLine);
             runOnUiThread(() -> {
+                if ("focus_command".equals(obj.optString("type"))) {
+                    float wanted = (float) Math.max(0.0, Math.min(100.0, obj.optDouble("position", softwareFocusPosition)));
+                    if (Math.abs(wanted - softwareFocusPosition) > 0.01f) {
+                        softwareFocusPosition = wanted;
+                        if (captureSession != null && previewRequestBuilder != null && bgHandler != null) {
+                            bgHandler.post(() -> {
+                                try {
+                                    applyRequestOptions(previewRequestBuilder);
+                                    captureSession.setRepeatingRequest(previewRequestBuilder.build(), null, bgHandler);
+                                } catch (Exception ignored) {}
+                            });
+                        }
+                    }
+                    return;
+                }
                 int w = obj.optInt("width", desiredWidth);
                 int h = obj.optInt("height", desiredHeight);
                 int fps = obj.optInt("fps", targetFps);
@@ -1290,6 +1333,9 @@ public class MainActivity extends Activity {
                     exposureValue = Math.max(0, Math.min(100, wantExposureValue));
                     balanceMode = wantBalanceMode;
                     balanceTemperature = Math.max(2000, Math.min(10000, wantBalanceTemperature));
+                    if (!wantFocusMode.equals(focusMode) && "software_auto".equals(wantFocusMode)) {
+                        softwareFocusPosition = 50f;
+                    }
                     focusMode = wantFocusMode;
                     focusValue = Math.max(0, Math.min(100, wantFocusValue));
                     requestChanged = true;

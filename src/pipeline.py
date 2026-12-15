@@ -10,6 +10,8 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .config import AppConfig, StreamSettings
+from .face_detector import ScrfdFaceDetector
+from .focus import SoftwareFocusController
 
 try:
     import cv2  # type: ignore
@@ -29,12 +31,25 @@ class FramePipeline:
     """Thread-safe frame processor feeding virtual camera, preview, snapshots, and MP4 recording."""
 
     VCAM_RETRY_SECONDS = 5.0
+    FACE_DETECT_INTERVAL = 6
+    FACE_BOX_TTL_SECONDS = 2.0
 
     def __init__(self, config: AppConfig, settings: StreamSettings) -> None:
         self.config = config
         self.settings = settings
         self.on_rgb_frame: Callable[[bytes, int, int], None] | None = None
+        self.on_focus_command: Callable[[float], None] | None = None
         self._lock = threading.Lock()
+        self._focus_controller = SoftwareFocusController()
+        self._face_detector: Any = None
+        self._face_detector_checked = False
+        self._face_box_norm: tuple[float, float, float, float] | None = None
+        self._face_box_seen_at = 0.0
+        self._face_detect_counter = 0
+        self._focus_target_setting = "face"
+        self.active_focus_target = "center"
+        self._work_face_box: tuple[float, float, float, float] | None = None
+        self.latest_face_box: tuple[float, float, float, float] | None = None
 
         self.latest_jpeg: bytes | None = None
         self.latest_frame_time: float = 0.0
@@ -67,13 +82,128 @@ class FramePipeline:
 
     def set_manual_hardware_support(self, support: dict) -> None:
         with self._lock:
+            previous_focus = self._manual_hw_support["focus"]
             self._manual_hw_support = {
                 key: bool(support.get(key, True))
                 for key in ("exposure", "balance", "focus")
             }
+            if previous_focus != self._manual_hw_support["focus"]:
+                self._focus_controller.reset()
+
+    def reset_software_focus(self) -> None:
+        with self._lock:
+            self._focus_controller.reset()
+            self._face_box_norm = None
+            self._face_box_seen_at = 0.0
+            self._face_detect_counter = 0
+            self.active_focus_target = "center"
+            self._work_face_box = None
+            self.latest_face_box = None
+
+    def _ensure_face_detector(self) -> Any:
+        if self._face_detector_checked:
+            return self._face_detector
+        self._face_detector_checked = True
+        try:
+            self._face_detector = ScrfdFaceDetector()
+        except Exception:
+            self._face_detector = None
+        return self._face_detector
+
+    @staticmethod
+    def _largest_face_box(
+        faces: Any, width: int, height: int
+    ) -> tuple[float, float, float, float] | None:
+        if faces is None or width <= 0 or height <= 0:
+            return None
+        best: tuple[float, float, float, float] | None = None
+        best_area = 0.0
+        for face in faces:
+            try:
+                x = float(face[0])
+                y = float(face[1])
+                bw = float(face[2])
+                bh = float(face[3])
+            except (TypeError, ValueError, IndexError):
+                continue
+            area = bw * bh
+            if area > best_area:
+                best_area = area
+                best = (
+                    max(0.0, min(1.0, x / width)),
+                    max(0.0, min(1.0, y / height)),
+                    max(0.0, min(1.0, bw / width)),
+                    max(0.0, min(1.0, bh / height)),
+                )
+        return best
+
+    def _detect_closest_face(
+        self, frame_bgr: Any
+    ) -> tuple[float, float, float, float] | None:
+        detector = self._ensure_face_detector()
+        if detector is None:
+            return None
+        try:
+            return detector.detect_closest(frame_bgr)
+        except Exception:
+            return None
+
+    def _update_focus_face(
+        self, frame_bgr: Any, now: float
+    ) -> tuple[float, float, float, float] | None:
+        self._face_detect_counter += 1
+        should_detect = (
+            self._face_box_norm is None
+            or self._face_detect_counter >= self.FACE_DETECT_INTERVAL
+            or now - self._face_box_seen_at > self.FACE_BOX_TTL_SECONDS
+        )
+        if should_detect:
+            self._face_detect_counter = 0
+            box = self._detect_closest_face(frame_bgr)
+            if box is not None:
+                self._face_box_norm = box
+                self._face_box_seen_at = now
+        if (
+            self._face_box_norm is not None
+            and now - self._face_box_seen_at <= self.FACE_BOX_TTL_SECONDS
+        ):
+            return self._face_box_norm
+        self._face_box_norm = None
+        return None
+
+    def _focus_sharpness(
+        self,
+        frame_bgr: Any,
+        face_box: tuple[float, float, float, float] | None = None,
+    ) -> float:
+        h, w = frame_bgr.shape[:2]
+        if face_box is not None:
+            fx, fy, fw, fh = face_box
+            pad_x = fw * 0.25
+            pad_y = fh * 0.25
+            x0 = int(max(0.0, fx - pad_x) * w)
+            y0 = int(max(0.0, fy - pad_y) * h)
+            x1 = int(min(1.0, fx + fw + pad_x) * w)
+            y1 = int(min(1.0, fy + fh + pad_y) * h)
+            if x1 <= x0:
+                x1 = min(w, x0 + 1)
+            if y1 <= y0:
+                y1 = min(h, y0 + 1)
+        else:
+            y0 = int(h * 0.2)
+            y1 = max(y0 + 1, int(h * 0.8))
+            x0 = int(w * 0.2)
+            x1 = max(x0 + 1, int(w * 0.8))
+        roi = frame_bgr[y0:y1, x0:x1]
+        small = cv2.resize(roi, (160, 120), interpolation=cv2.INTER_AREA)
+        gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+        lap = cv2.Laplacian(gray, cv2.CV_32F)
+        mean = float(gray.mean())
+        return float(lap.var()) / max(mean * mean, 1.0)
 
     def _apply_software_auto(self, frame_bgr: Any) -> Any:
         s = self.settings
+        self._work_face_box = None
         exp_auto = s.exposure_mode == "software_auto"
         exp_manual = (
             s.exposure_mode == "manual" and not self._manual_hw_support["exposure"]
@@ -83,7 +213,15 @@ class FramePipeline:
             s.balance_mode == "manual" and not self._manual_hw_support["balance"]
         )
         focus_auto = s.focus_mode == "software_auto"
-        focus_manual = s.focus_mode == "manual" and not self._manual_hw_support["focus"]
+        focus_hw_supported = self._manual_hw_support["focus"]
+        focus_manual = s.focus_mode == "manual" and not focus_hw_supported
+        if s.focus_target != self._focus_target_setting:
+            self._focus_target_setting = s.focus_target
+            self._focus_controller.reset()
+            self._face_box_norm = None
+            self._face_box_seen_at = 0.0
+        if not (focus_auto and focus_hw_supported):
+            self._focus_controller.reset()
         if not (
             exp_auto or exp_manual or wb_auto or wb_manual or focus_auto or focus_manual
         ):
@@ -128,13 +266,25 @@ class FramePipeline:
         else:
             self._sw_wb_gains = None
         if focus_auto:
-            small = cv2.resize(work, (160, 120), interpolation=cv2.INTER_AREA)
-            gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
-            sharpness = float(cv2.Laplacian(gray, cv2.CV_32F).var())
-            if sharpness < 200.0:
-                amount = min(0.8, max(0.15, (200.0 - sharpness) / 200.0 * 0.8))
-                blurred = cv2.GaussianBlur(work, (0, 0), 1.0)
-                work = cv2.addWeighted(work, 1.0 + amount, blurred, -amount, 0)
+            if focus_hw_supported:
+                now = time.monotonic()
+                face_box = None
+                if s.focus_target == "face":
+                    face_box = self._update_focus_face(work, now)
+                self.active_focus_target = "face" if face_box is not None else "center"
+                self._work_face_box = face_box
+                score = self._focus_sharpness(work, face_box)
+                command = self._focus_controller.update(score, now)
+                if command is not None and self.on_focus_command is not None:
+                    self.on_focus_command(command)
+            else:
+                small = cv2.resize(work, (160, 120), interpolation=cv2.INTER_AREA)
+                gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+                sharpness = float(cv2.Laplacian(gray, cv2.CV_32F).var())
+                if sharpness < 200.0:
+                    amount = min(0.8, max(0.15, (200.0 - sharpness) / 200.0 * 0.8))
+                    blurred = cv2.GaussianBlur(work, (0, 0), 1.0)
+                    work = cv2.addWeighted(work, 1.0 + amount, blurred, -amount, 0)
         elif focus_manual:
             amount = (s.focus_value / 100.0) * 1.5
             if amount > 0.01:
@@ -252,14 +402,18 @@ class FramePipeline:
 
         h, w = frame_bgr.shape[:2]
         target_w, target_h = self.settings.width, self.settings.height
+        framing = self.settings.framing
         if (w, h) != (target_w, target_h):
-            framing = self.settings.framing
             if framing == "stretch":
-                return cv2.resize(
+                out = cv2.resize(
                     frame_bgr,
                     (target_w, target_h),
                     interpolation=cv2.INTER_LINEAR,
                 )
+                self.latest_face_box = self._map_box_to_output(
+                    self._work_face_box, w, h, target_w, target_h, framing
+                )
+                return out
             if framing.startswith("fill"):
                 scale = max(target_w / w, target_h / h)
                 new_w = max(target_w, int(round(w * scale)))
@@ -282,7 +436,11 @@ class FramePipeline:
                 else:
                     x_off = max(0, (new_w - target_w) // 2)
                     y_off = max(0, (new_h - target_h) // 2)
-                return resized[y_off : y_off + target_h, x_off : x_off + target_w]
+                out = resized[y_off : y_off + target_h, x_off : x_off + target_w]
+                self.latest_face_box = self._map_box_to_output(
+                    self._work_face_box, w, h, target_w, target_h, framing
+                )
+                return out
             scale = min(target_w / w, target_h / h)
             new_w = max(1, int(round(w * scale)))
             new_h = max(1, int(round(h * scale)))
@@ -290,13 +448,100 @@ class FramePipeline:
                 frame_bgr, (new_w, new_h), interpolation=cv2.INTER_LINEAR
             )
             if (new_w, new_h) == (target_w, target_h):
+                self.latest_face_box = self._map_box_to_output(
+                    self._work_face_box, w, h, target_w, target_h, framing
+                )
                 return resized
             canvas = np.zeros((target_h, target_w, 3), dtype=np.uint8)
             x_off = (target_w - new_w) // 2
             y_off = (target_h - new_h) // 2
             canvas[y_off : y_off + new_h, x_off : x_off + new_w] = resized
+            self.latest_face_box = self._map_box_to_output(
+                self._work_face_box, w, h, target_w, target_h, framing
+            )
             return canvas
+        self.latest_face_box = self._work_face_box
         return frame_bgr
+
+    @staticmethod
+    def _map_box_to_output(
+        box: tuple[float, float, float, float] | None,
+        src_w: int,
+        src_h: int,
+        target_w: int,
+        target_h: int,
+        framing: str,
+    ) -> tuple[float, float, float, float] | None:
+        if box is None or src_w <= 0 or src_h <= 0:
+            return None
+        norm_x, norm_y, norm_w, norm_h = box
+        x0 = norm_x * src_w
+        y0 = norm_y * src_h
+        x1 = (norm_x + norm_w) * src_w
+        y1 = (norm_y + norm_h) * src_h
+        if framing == "stretch":
+            out_x0 = x0 * target_w / src_w
+            out_y0 = y0 * target_h / src_h
+            out_x1 = x1 * target_w / src_w
+            out_y1 = y1 * target_h / src_h
+        elif framing.startswith("fill"):
+            scale = max(target_w / src_w, target_h / src_h)
+            new_w = max(target_w, int(round(src_w * scale)))
+            new_h = max(target_h, int(round(src_h * scale)))
+            if framing == "fill-left":
+                x_off = 0
+                y_off = max(0, (new_h - target_h) // 2)
+            elif framing == "fill-right":
+                x_off = max(0, new_w - target_w)
+                y_off = max(0, (new_h - target_h) // 2)
+            elif framing == "fill-top":
+                x_off = max(0, (new_w - target_w) // 2)
+                y_off = 0
+            elif framing == "fill-bottom":
+                x_off = max(0, (new_w - target_w) // 2)
+                y_off = max(0, new_h - target_h)
+            else:
+                x_off = max(0, (new_w - target_w) // 2)
+                y_off = max(0, (new_h - target_h) // 2)
+            out_x0 = x0 * scale - x_off
+            out_y0 = y0 * scale - y_off
+            out_x1 = x1 * scale - x_off
+            out_y1 = y1 * scale - y_off
+        else:
+            scale = min(target_w / src_w, target_h / src_h)
+            new_w = max(1, int(round(src_w * scale)))
+            new_h = max(1, int(round(src_h * scale)))
+            x_off = (target_w - new_w) // 2
+            y_off = (target_h - new_h) // 2
+            out_x0 = x0 * scale + x_off
+            out_y0 = y0 * scale + y_off
+            out_x1 = x1 * scale + x_off
+            out_y1 = y1 * scale + y_off
+        out_x0 = max(0.0, min(float(target_w), out_x0)) / target_w
+        out_y0 = max(0.0, min(float(target_h), out_y0)) / target_h
+        out_x1 = max(0.0, min(float(target_w), out_x1)) / target_w
+        out_y1 = max(0.0, min(float(target_h), out_y1)) / target_h
+        if out_x1 <= out_x0 or out_y1 <= out_y0:
+            return None
+        return (out_x0, out_y0, out_x1 - out_x0, out_y1 - out_y0)
+
+    def _draw_preview_face_box(self, frame_bgr: Any) -> Any:
+        box = self.latest_face_box
+        if box is None:
+            return frame_bgr
+        h, w = frame_bgr.shape[:2]
+        if h <= 0 or w <= 0:
+            return frame_bgr
+        x, y, bw, bh = box
+        x1 = int(round(x * w))
+        y1 = int(round(y * h))
+        x2 = int(round((x + bw) * w))
+        y2 = int(round((y + bh) * h))
+        thickness = max(2, int(round(min(w, h) * 0.006)))
+        color = (0, 255, 0)
+        preview = frame_bgr.copy()
+        cv2.rectangle(preview, (x1, y1), (x2, y2), color, thickness)
+        return preview
 
     def _apply_overlay(self, frame_bgr: Any) -> Any:
         text = self.settings.overlay_text.strip()
@@ -417,8 +662,8 @@ class FramePipeline:
                 self._vcam_retry_at = time.monotonic() + self.VCAM_RETRY_SECONDS
 
         if self.on_rgb_frame is not None:
-            if frame_rgb is None:
-                frame_rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
+            preview_frame = self._draw_preview_face_box(frame_bgr)
+            frame_rgb = cv2.cvtColor(preview_frame, cv2.COLOR_BGR2RGB)
             self.on_rgb_frame(frame_rgb.tobytes(), w, h)
 
         # Feed active MP4 recording
@@ -565,6 +810,7 @@ class FramePipeline:
                 else "",
                 "recording_duration": rec_duration,
                 "output_dir": str(self.config.output_dir),
+                "focus_target": self.active_focus_target,
                 "settings": self.settings.to_dict(),
             }
 

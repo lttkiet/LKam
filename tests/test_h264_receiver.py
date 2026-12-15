@@ -72,6 +72,37 @@ class TestH264Receiver(unittest.TestCase):
             finally:
                 receiver.stop()
 
+    def test_focus_command_is_broadcast(self):
+        receiver = H264Receiver(
+            "127.0.0.1",
+            0,
+            pipeline=SimpleNamespace(),
+            control_port=0,
+            initial_settings={"width": 854},
+            enable_bluetooth=False,
+            is_client_allowed=lambda ip: ip == "127.0.0.1",
+        )
+        with mock.patch.object(receiver_module, "av", _fake_av()):
+            receiver.start()
+            try:
+                ctrl_port = receiver._ctrl_sock.getsockname()[1]
+                with socket.create_connection(
+                    ("127.0.0.1", ctrl_port), timeout=2.0
+                ) as client:
+                    client.settimeout(2.0)
+                    buf = b""
+                    while buf.count(b"\n") < 1:
+                        buf += client.recv(4096)
+                    receiver.send_focus_command(42.5)
+                    while buf.count(b"\n") < 2:
+                        buf += client.recv(4096)
+                    lines = buf.split(b"\n")
+                    payload = json.loads(lines[1].decode("utf-8"))
+                    self.assertEqual(payload["type"], "focus_command")
+                    self.assertEqual(payload["position"], 42.5)
+            finally:
+                receiver.stop()
+
     def test_idle_h264_client_is_disconnected(self):
         receiver = H264Receiver(
             "127.0.0.1",
