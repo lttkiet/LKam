@@ -128,6 +128,13 @@ public class MainActivity extends Activity {
     private volatile boolean desiredStreaming = false;
     private boolean useFront = false;
     private boolean torchOn = false;
+    private String exposureMode = "hardware_auto";
+    private int exposureValue = 50;
+    private String balanceMode = "hardware_auto";
+    private int balanceTemperature = 5000;
+    private String focusMode = "hardware_auto";
+    private int focusValue = 50;
+    private float minFocusDistance = 0f;
     private int desiredWidth = 854;
     private int desiredHeight = 480;
     private int targetFps = 30;
@@ -471,6 +478,13 @@ public class MainActivity extends Activity {
             if (activeCameraId == null) return;
             captureSize = chooseBestSize(mgr, activeCameraId, desiredWidth, desiredHeight);
             bestFpsRange = chooseBestFpsRange(mgr, activeCameraId, targetFps);
+            try {
+                CameraCharacteristics cc = mgr.getCameraCharacteristics(activeCameraId);
+                Float mfd = cc.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE);
+                minFocusDistance = mfd != null ? mfd : 0f;
+            } catch (Exception ignored) {
+                minFocusDistance = 0f;
+            }
 
             mgr.openCamera(activeCameraId, new CameraDevice.StateCallback() {
                 @Override
@@ -575,8 +589,32 @@ public class MainActivity extends Activity {
     }
 
     private void applyRequestOptions(CaptureRequest.Builder builder) {
-        builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO);
+        if ("hardware_auto".equals(exposureMode)) {
+            builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON);
+        } else {
+            builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF);
+            long exposureNs = 33_333_333L;
+            if ("manual".equals(exposureMode)) {
+                double ratio = Math.max(0, Math.min(100, exposureValue)) / 100.0;
+                exposureNs = 33_333_333L - (long) (ratio * 32_333_333L);
+            }
+            builder.set(CaptureRequest.SENSOR_EXPOSURE_TIME, Math.max(1_000_000L, exposureNs));
+            builder.set(CaptureRequest.SENSOR_SENSITIVITY, 100);
+        }
+        builder.set(CaptureRequest.CONTROL_AWB_MODE,
+            "hardware_auto".equals(balanceMode)
+                ? CaptureRequest.CONTROL_AWB_MODE_AUTO
+                : CaptureRequest.CONTROL_AWB_MODE_OFF);
         builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, bestFpsRange);
+        if ("hardware_auto".equals(focusMode)) {
+            builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO);
+        } else {
+            builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF);
+            if ("manual".equals(focusMode) && minFocusDistance > 0f) {
+                float distance = (Math.max(0, Math.min(100, focusValue)) / 100f) * minFocusDistance;
+                builder.set(CaptureRequest.LENS_FOCUS_DISTANCE, distance);
+            }
+        }
         builder.set(CaptureRequest.FLASH_MODE,
             (!useFront && torchOn) ? CaptureRequest.FLASH_MODE_TORCH : CaptureRequest.FLASH_MODE_OFF);
     }
@@ -1230,20 +1268,40 @@ public class MainActivity extends Activity {
                 boolean wantFront = "user".equals(facing);
                 boolean wantTorch = obj.optBoolean("torch", torchOn);
                 boolean wantStream = obj.optBoolean("streaming", streaming.get());
+                String wantExposureMode = obj.optString("exposure_mode", exposureMode);
+                int wantExposureValue = obj.optInt("exposure_value", exposureValue);
+                String wantBalanceMode = obj.optString("balance_mode", balanceMode);
+                int wantBalanceTemperature = obj.optInt("balance_temperature", balanceTemperature);
+                String wantFocusMode = obj.optString("focus_mode", focusMode);
+                int wantFocusValue = obj.optInt("focus_value", focusValue);
                 desiredStreaming = wantStream;
 
                 boolean needReopen = (w != desiredWidth) || (h != desiredHeight)
                     || (fps != targetFps) || (wantFront != useFront);
+                boolean requestChanged = false;
                 if (wantTorch != torchOn) {
                     torchOn = wantTorch;
-                    if (!needReopen && captureSession != null && previewRequestBuilder != null && bgHandler != null) {
-                        bgHandler.post(() -> {
-                            try {
-                                applyRequestOptions(previewRequestBuilder);
-                                captureSession.setRepeatingRequest(previewRequestBuilder.build(), null, bgHandler);
-                            } catch (Exception ignored) {}
-                        });
-                    }
+                    requestChanged = true;
+                }
+                if (!wantExposureMode.equals(exposureMode) || wantExposureValue != exposureValue
+                    || !wantBalanceMode.equals(balanceMode) || wantBalanceTemperature != balanceTemperature
+                    || !wantFocusMode.equals(focusMode) || wantFocusValue != focusValue) {
+                    exposureMode = wantExposureMode;
+                    exposureValue = Math.max(0, Math.min(100, wantExposureValue));
+                    balanceMode = wantBalanceMode;
+                    balanceTemperature = Math.max(2000, Math.min(10000, wantBalanceTemperature));
+                    focusMode = wantFocusMode;
+                    focusValue = Math.max(0, Math.min(100, wantFocusValue));
+                    requestChanged = true;
+                }
+                if (requestChanged && !needReopen && captureSession != null
+                    && previewRequestBuilder != null && bgHandler != null) {
+                    bgHandler.post(() -> {
+                        try {
+                            applyRequestOptions(previewRequestBuilder);
+                            captureSession.setRepeatingRequest(previewRequestBuilder.build(), null, bgHandler);
+                        } catch (Exception ignored) {}
+                    });
                 }
 
                 if (needReopen) {

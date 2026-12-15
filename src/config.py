@@ -12,6 +12,7 @@ FacingMode = Literal["environment", "user"]
 
 VALID_ROTATIONS: tuple[int, ...] = (0, 90, 180, 270)
 VALID_FACINGS: tuple[str, ...] = ("environment", "user")
+VALID_FEATURE_MODES: tuple[str, ...] = ("hardware_auto", "software_auto", "manual")
 VALID_FRAMINGS: tuple[str, ...] = (
     "fit",
     "fill",
@@ -77,6 +78,12 @@ class StreamSettings:
     framing: str = "fit"
     overlay_text: str = ""
     overlay_position: str = "bottom-left"
+    exposure_mode: str = "hardware_auto"
+    exposure_value: int = 50
+    balance_mode: str = "hardware_auto"
+    balance_temperature: int = 5000
+    focus_mode: str = "hardware_auto"
+    focus_value: int = 50
     streaming: bool = False
 
     def __post_init__(self) -> None:
@@ -144,6 +151,22 @@ class StreamSettings:
             and patch["overlay_position"] in VALID_OVERLAY_POSITIONS
         ):
             self.overlay_position = patch["overlay_position"]
+        if "exposure_mode" in patch and patch["exposure_mode"] in VALID_FEATURE_MODES:
+            self.exposure_mode = patch["exposure_mode"]
+        if "exposure_value" in patch and isinstance(patch["exposure_value"], int):
+            self.exposure_value = max(0, min(100, patch["exposure_value"]))
+        if "balance_mode" in patch and patch["balance_mode"] in VALID_FEATURE_MODES:
+            self.balance_mode = patch["balance_mode"]
+        if "balance_temperature" in patch and isinstance(
+            patch["balance_temperature"], int
+        ):
+            self.balance_temperature = max(
+                2000, min(10000, patch["balance_temperature"])
+            )
+        if "focus_mode" in patch and patch["focus_mode"] in VALID_FEATURE_MODES:
+            self.focus_mode = patch["focus_mode"]
+        if "focus_value" in patch and isinstance(patch["focus_value"], int):
+            self.focus_value = max(0, min(100, patch["focus_value"]))
         if "streaming" in patch and isinstance(patch["streaming"], bool):
             self.streaming = patch["streaming"]
 

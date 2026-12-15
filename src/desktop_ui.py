@@ -9,8 +9,10 @@ from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QFont, QImage, QMouseEvent, QPixmap, QWheelEvent
 from PySide6.QtWidgets import (
     QApplication,
+    QBoxLayout,
     QComboBox,
     QFrame,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -33,11 +35,16 @@ from .pipeline import FramePipeline
 from .server import WebcamServer
 
 DARK_STYLE = """
-QMainWindow, QWidget {
+QMainWindow, QWidget#Root, QWidget#RightContainer {
     background-color: #0f1117;
+}
+QWidget {
     color: #eef1f7;
     font-family: Inter, "Segoe UI", sans-serif;
     font-size: 13px;
+}
+QLabel {
+    background-color: transparent;
 }
 QFrame#Card {
     background-color: #181b24;
@@ -105,6 +112,26 @@ QComboBox {
     border: 1px solid #2e3446;
     border-radius: 8px;
     padding: 5px 10px;
+}
+QComboBox:disabled {
+    color: #6b7280;
+    background-color: #181b24;
+}
+QLineEdit {
+    background-color: #222633;
+    border: 1px solid #2e3446;
+    border-radius: 8px;
+    padding: 6px 10px;
+    color: #eef1f7;
+    selection-background-color: #4f8cff;
+    selection-color: #ffffff;
+}
+QLineEdit:focus {
+    border-color: #4f8cff;
+}
+QLineEdit:disabled {
+    color: #6b7280;
+    background-color: #181b24;
 }
 QScrollArea {
     border: none;
@@ -186,7 +213,7 @@ class PreviewLabel(QLabel):
         self.settings = settings
         self.setAlignment(Qt.AlignCenter)
         self.setWordWrap(True)
-        self.setMinimumSize(480, 320)
+        self.setMinimumSize(220, 160)
         self._apply_idle_style(error=False)
         self._pixmap: QPixmap | None = None
         self._dragging = False
@@ -210,6 +237,12 @@ class PreviewLabel(QLabel):
         if self._pixmap is None or self._pixmap.isNull():
             self._apply_idle_style(error)
             self.setText(text)
+
+    def clear_frame(self) -> None:
+        self._pixmap = None
+        self.clear()
+        self._apply_idle_style(False)
+        self.update_cursor()
 
     def _render_scaled(self) -> None:
         if self._pixmap is None or self._pixmap.isNull():
@@ -312,12 +345,23 @@ class MainWindow(QMainWindow):
         self._discovered_camera_labels: list[str] = []
         self._camera_labels_by_source: dict[object, str] = {}
         self._capabilities_key: tuple | None = None
+        self._auto_support = {
+            "auto_white_balance": True,
+            "auto_exposure": True,
+            "auto_focus": True,
+        }
+        self._manual_support = {
+            "exposure": True,
+            "balance": True,
+            "focus": True,
+        }
         self._frame_lock = threading.Lock()
         self._pending_frame: tuple[bytes, int, int] | None = None
         self._frame_signal_pending = False
+        self._body_vertical: bool | None = None
 
         self.setWindowTitle("LKam")
-        self.resize(1220, 760)
+        self._fit_to_screen()
         self.setStyleSheet(DARK_STYLE)
 
         self.frame_signal.connect(self._deliver_pending_frame)
@@ -344,6 +388,34 @@ class MainWindow(QMainWindow):
             self._set_custom_source(initial_camera)
             self._toggle_stream()
 
+    def _fit_to_screen(self) -> None:
+        screen = QApplication.primaryScreen()
+        if screen is None:
+            self.resize(1220, 760)
+            return
+        avail = screen.availableGeometry()
+        width = min(1220, max(480, int(avail.width() * 0.95)))
+        height = min(760, max(400, int(avail.height() * 0.9)))
+        self.resize(width, height)
+
+    def _update_body_orientation(self) -> None:
+        vertical = self.width() < 1000
+        if vertical == self._body_vertical:
+            return
+        self._body_vertical = vertical
+        if vertical:
+            self._body_layout.setDirection(QBoxLayout.Direction.TopToBottom)
+            self._body_layout.setStretchFactor(self._left_card, 1)
+            self._body_layout.setStretchFactor(self._right_scroll, 1)
+        else:
+            self._body_layout.setDirection(QBoxLayout.Direction.LeftToRight)
+            self._body_layout.setStretchFactor(self._left_card, 3)
+            self._body_layout.setStretchFactor(self._right_scroll, 2)
+
+    def resizeEvent(self, event: Any) -> None:
+        super().resizeEvent(event)
+        self._update_body_orientation()
+
     def _card(self) -> QFrame:
         frame = QFrame()
         frame.setObjectName("Card")
@@ -351,20 +423,25 @@ class MainWindow(QMainWindow):
 
     def _build_ui(self) -> None:
         root = QWidget()
+        root.setObjectName("Root")
         self.setCentralWidget(root)
         outer = QVBoxLayout(root)
         outer.setContentsMargins(14, 14, 14, 14)
         outer.setSpacing(10)
 
         # Header
-        header = QHBoxLayout()
+        header = QVBoxLayout()
+        header.setSpacing(6)
+        title_row = QHBoxLayout()
         title = QLabel("LKam")
         title.setObjectName("Title")
-        header.addWidget(title)
-        header.addStretch()
-
+        title_row.addWidget(title)
+        title_row.addStretch()
         self.badge_stream = QLabel("No active source")
         self.badge_stream.setObjectName("Badge")
+        title_row.addWidget(self.badge_stream)
+        header.addLayout(title_row)
+        badge_row = QHBoxLayout()
         self.badge_fps = QLabel("0.0 FPS")
         self.badge_fps.setObjectName("Badge")
         self.badge_vcam = QLabel("Virtual Cam: —")
@@ -372,16 +449,20 @@ class MainWindow(QMainWindow):
         self.badge_rec = QLabel("REC 0.0s")
         self.badge_rec.setObjectName("Badge")
         self.badge_rec.hide()
-        for b in (self.badge_stream, self.badge_fps, self.badge_vcam, self.badge_rec):
-            header.addWidget(b)
+        for b in (self.badge_fps, self.badge_vcam, self.badge_rec):
+            badge_row.addWidget(b)
+        badge_row.addStretch()
+        header.addLayout(badge_row)
         outer.addLayout(header)
 
-        # Main 2-column split: Left = Fixed Video Card, Right = Scrollable Controls
+        # Main split: video preview + scrollable controls
         body = QHBoxLayout()
         body.setSpacing(14)
+        self._body_layout = body
 
         # Left column (ONLY the video preview card, never scrolls)
         left_card = self._card()
+        self._left_card = left_card
         left_layout = QVBoxLayout(left_card)
         left_layout.setContentsMargins(14, 14, 14, 14)
         left_layout.setSpacing(10)
@@ -396,12 +477,14 @@ class MainWindow(QMainWindow):
         self.preview.start_requested.connect(self._toggle_stream)
         left_layout.addWidget(self.preview, stretch=1)
 
-        actions = QHBoxLayout()
+        actions = QGridLayout()
+        actions.setHorizontalSpacing(6)
+        actions.setVerticalSpacing(6)
         self.btn_stream = QPushButton("Start Stream")
         self.btn_stream.setObjectName("Primary")
         self.btn_stream.clicked.connect(self._toggle_stream)
 
-        self.btn_snapshot = QPushButton("Take Snapshot")
+        self.btn_snapshot = QPushButton("Snapshot")
         self.btn_snapshot.clicked.connect(self._take_snapshot)
 
         self.btn_record = QPushButton("Start Recording")
@@ -409,10 +492,10 @@ class MainWindow(QMainWindow):
 
         self.lbl_toast = QLabel("")
         self.lbl_toast.setObjectName("Muted")
-        actions.addWidget(self.btn_stream)
-        actions.addWidget(self.btn_snapshot)
-        actions.addWidget(self.btn_record)
-        actions.addWidget(self.lbl_toast, stretch=1)
+        actions.addWidget(self.btn_stream, 0, 0)
+        actions.addWidget(self.btn_snapshot, 0, 1)
+        actions.addWidget(self.btn_record, 1, 0)
+        actions.addWidget(self.lbl_toast, 1, 1)
         left_layout.addLayout(actions)
 
         self.lbl_vcam_hint = QLabel("")
@@ -421,13 +504,12 @@ class MainWindow(QMainWindow):
         self.lbl_vcam_hint.hide()
         left_layout.addWidget(self.lbl_vcam_hint)
 
-        body.addWidget(left_card, stretch=3)
-
         # Right column (Scrollable Controls)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
-        scroll.setMinimumWidth(390)
+        scroll.setMinimumWidth(220)
         right_container = QWidget()
+        right_container.setObjectName("RightContainer")
         right_layout = QVBoxLayout(right_container)
         right_layout.setContentsMargins(0, 0, 6, 0)
         right_layout.setSpacing(12)
@@ -444,8 +526,18 @@ class MainWindow(QMainWindow):
         right_layout.addStretch()
 
         scroll.setWidget(right_container)
+        self._right_scroll = scroll
+        body.addWidget(left_card, stretch=3)
         body.addWidget(scroll, stretch=2)
         outer.addLayout(body, stretch=1)
+        for label in self.findChildren(QLabel, "SectionTitle"):
+            label.setWordWrap(True)
+        for combo in self.findChildren(QComboBox):
+            combo.setSizeAdjustPolicy(
+                QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+            )
+            combo.setMinimumContentsLength(8)
+        self._update_body_orientation()
 
     def _build_source_card(self) -> QFrame:
         card = self._card()
@@ -462,7 +554,7 @@ class MainWindow(QMainWindow):
         self.cmb_source.addItem("Phone (Android app)", {"type": "phone"})
         self.cmb_source.addItem("Custom camera / URL", {"type": "custom"})
         self.cmb_source.currentIndexChanged.connect(self._on_source_changed)
-        self.btn_source_refresh = QPushButton("Refresh Cameras")
+        self.btn_source_refresh = QPushButton("Refresh")
         self.btn_source_refresh.clicked.connect(self._refresh_camera_sources)
         row.addWidget(self.cmb_source, stretch=1)
         row.addWidget(self.btn_source_refresh)
@@ -493,9 +585,9 @@ class MainWindow(QMainWindow):
         lay.addWidget(t)
 
         adb_row = QHBoxLayout()
-        self.btn_adb_connect = QPushButton("Connect via USB (ADB)")
+        self.btn_adb_connect = QPushButton("Connect USB")
         self.btn_adb_connect.clicked.connect(self._adb_connect)
-        self.btn_adb_refresh = QPushButton("Refresh Devices")
+        self.btn_adb_refresh = QPushButton("Refresh")
         self.btn_adb_refresh.clicked.connect(self._refresh_adb_devices)
         adb_row.addWidget(self.btn_adb_connect)
         adb_row.addWidget(self.btn_adb_refresh)
@@ -561,9 +653,8 @@ class MainWindow(QMainWindow):
 
         # Phone camera & Torch
         self.phone_controls = QWidget()
-        row_cam = QHBoxLayout(self.phone_controls)
+        row_cam = QGridLayout(self.phone_controls)
         row_cam.setContentsMargins(0, 0, 0, 0)
-        row_cam.addWidget(QLabel("Phone Camera"))
         self.btn_back = QPushButton("Back")
         self.btn_back.setCheckable(True)
         self.btn_front = QPushButton("Front")
@@ -577,14 +668,70 @@ class MainWindow(QMainWindow):
         self.btn_torch.clicked.connect(
             lambda: self._apply_patch({"torch": not self.settings.torch})
         )
-        row_cam.addWidget(self.btn_back)
-        row_cam.addWidget(self.btn_front)
-        row_cam.addWidget(self.btn_torch)
+        row_cam.addWidget(self.btn_back, 0, 0)
+        row_cam.addWidget(self.btn_front, 0, 1)
+        row_cam.addWidget(self.btn_torch, 1, 0, 1, 2)
         lay.addWidget(self.phone_controls)
 
+        # Per-feature camera/image control modes
+        feature_modes = (
+            ("exposure", "Exposure", "Exposure Level"),
+            ("balance", "Balance", "Temperature"),
+            ("focus", "Focus", "Focus Level"),
+        )
+        for key, title, slider_name in feature_modes:
+            row_mode = QHBoxLayout()
+            row_mode.addWidget(QLabel(title))
+            combo = QComboBox()
+            for label, value in (
+                ("Hardware Auto", "hardware_auto"),
+                ("Software Auto", "software_auto"),
+                ("Manual", "manual"),
+            ):
+                combo.addItem(label, value)
+            combo.currentIndexChanged.connect(
+                lambda _idx=0, k=f"{key}_mode", c=combo: self._on_feature_mode_changed(
+                    k, c
+                )
+            )
+            row_mode.addWidget(combo, stretch=1)
+            lay.addLayout(row_mode)
+            if key == "exposure":
+                self.cmb_exposure_mode = combo
+                self.sld_exposure_value, self.lbl_exposure_value = self._add_slider(
+                    lay,
+                    slider_name,
+                    0,
+                    100,
+                    50,
+                    lambda v: self._apply_patch({"exposure_value": v}),
+                )
+            elif key == "balance":
+                self.cmb_balance_mode = combo
+                self.sld_balance_temp, self.lbl_balance_temp = self._add_slider(
+                    lay,
+                    slider_name,
+                    2000,
+                    10000,
+                    5000,
+                    lambda v: self._apply_patch({"balance_temperature": v}),
+                    fmt=lambda v: f"{v}K",
+                )
+                self.sld_balance_temp.setSingleStep(100)
+                self.sld_balance_temp.setPageStep(500)
+            else:
+                self.cmb_focus_mode = combo
+                self.sld_focus_value, self.lbl_focus_value = self._add_slider(
+                    lay,
+                    slider_name,
+                    0,
+                    100,
+                    50,
+                    lambda v: self._apply_patch({"focus_value": v}),
+                )
+
         # Transform
-        row_tr = QHBoxLayout()
-        row_tr.addWidget(QLabel("Transform"))
+        row_tr = QGridLayout()
         self.btn_flip_h = QPushButton("Flip H")
         self.btn_flip_h.setCheckable(True)
         self.btn_flip_v = QPushButton("Flip V")
@@ -599,9 +746,9 @@ class MainWindow(QMainWindow):
         self.btn_rotate.clicked.connect(
             lambda: self._apply_patch({"rotation": (self.settings.rotation + 90) % 360})
         )
-        row_tr.addWidget(self.btn_flip_h)
-        row_tr.addWidget(self.btn_flip_v)
-        row_tr.addWidget(self.btn_rotate)
+        row_tr.addWidget(self.btn_flip_h, 0, 0)
+        row_tr.addWidget(self.btn_flip_v, 0, 1)
+        row_tr.addWidget(self.btn_rotate, 1, 0, 1, 2)
         lay.addLayout(row_tr)
 
         # Sliders
@@ -708,7 +855,7 @@ class MainWindow(QMainWindow):
         )
         lay.addWidget(sep)
 
-        btn_reset = QPushButton("Reset Image Adjustments")
+        btn_reset = QPushButton("Reset Image")
         btn_reset.setStyleSheet("color: #fca5a5; border-color: #5b2b2b;")
         btn_reset.clicked.connect(self._reset_image)
         lay.addWidget(btn_reset)
@@ -726,7 +873,8 @@ class MainWindow(QMainWindow):
     ) -> tuple[QSlider, QLabel]:
         row = QHBoxLayout()
         lbl = QLabel(f"{name}: {fmt(val) if fmt else val}")
-        lbl.setMinimumWidth(135)
+        lbl.setMinimumWidth(110)
+        lbl.setWordWrap(True)
         sld = QSlider(Qt.Horizontal)
         sld.setRange(lo, hi)
         sld.setValue(val)
@@ -756,6 +904,13 @@ class MainWindow(QMainWindow):
         self.lbl_tech.setFont(QFont("monospace", 10))
         lay.addWidget(self.lbl_tech)
         return card
+
+    def _on_feature_mode_changed(self, key: str, combo: QComboBox) -> None:
+        if self._syncing_ui:
+            return
+        value = combo.currentData()
+        if isinstance(value, str):
+            self._apply_patch({key: value})
 
     def _apply_patch(self, patch: dict) -> None:
         self.settings.update(patch)
@@ -787,6 +942,62 @@ class MainWindow(QMainWindow):
             self.btn_back.setChecked(s.facing == "environment")
             self.btn_front.setChecked(s.facing == "user")
             self.btn_torch.setChecked(s.torch)
+            feature_widgets = (
+                (
+                    "exposure",
+                    self.cmb_exposure_mode,
+                    self.sld_exposure_value,
+                    self.lbl_exposure_value,
+                    s.exposure_mode,
+                    self._auto_support["auto_exposure"],
+                ),
+                (
+                    "balance",
+                    self.cmb_balance_mode,
+                    self.sld_balance_temp,
+                    self.lbl_balance_temp,
+                    s.balance_mode,
+                    self._auto_support["auto_white_balance"],
+                ),
+                (
+                    "focus",
+                    self.cmb_focus_mode,
+                    self.sld_focus_value,
+                    self.lbl_focus_value,
+                    s.focus_mode,
+                    self._auto_support["auto_focus"],
+                ),
+            )
+            for key, combo, slider, label, mode, hw_auto_supported in feature_widgets:
+                for i in range(combo.count()):
+                    if combo.itemData(i) == mode:
+                        combo.setCurrentIndex(i)
+                        break
+                show_manual = mode == "manual"
+                slider.setVisible(show_manual)
+                label.setVisible(show_manual)
+                model = combo.model()
+                item = model.item(0) if hasattr(model, "item") else None
+                if item is not None:
+                    item.setEnabled(hw_auto_supported)
+                    item.setText(
+                        "Hardware Auto"
+                        if hw_auto_supported
+                        else "Hardware Auto (unavailable)"
+                    )
+                if hw_auto_supported:
+                    combo.setToolTip("")
+                else:
+                    combo.setToolTip("Hardware Auto is not supported by this camera")
+                if self._manual_support[key]:
+                    slider.setToolTip("")
+                else:
+                    slider.setToolTip(
+                        "Hardware manual control unavailable; applied in software"
+                    )
+            self.sld_balance_temp.setValue(s.balance_temperature)
+            self.sld_exposure_value.setValue(s.exposure_value)
+            self.sld_focus_value.setValue(s.focus_value)
             self.btn_flip_h.setChecked(s.flip_h)
             self.btn_flip_v.setChecked(s.flip_v)
             self.btn_rotate.setText(f"Rotate {s.rotation}°")
@@ -853,6 +1064,8 @@ class MainWindow(QMainWindow):
                         "identity": identity,
                         "resolutions": resolutions,
                         "fps": fps_values,
+                        "auto_controls": caps.get("auto_controls") or {},
+                        "manual_controls": caps.get("manual_controls") or {},
                     }
                 )
 
@@ -861,8 +1074,16 @@ class MainWindow(QMainWindow):
     def _on_capabilities_probed(self, payload: dict) -> None:
         if payload.get("identity") != self._source_identity():
             return
+        auto_controls = payload.get("auto_controls") or {}
+        support = {
+            key: bool(auto_controls.get(key, True))
+            for key in ("auto_white_balance", "auto_exposure", "auto_focus")
+        }
         self._apply_capabilities(
-            payload.get("resolutions") or [], payload.get("fps") or []
+            payload.get("resolutions") or [],
+            payload.get("fps") or [],
+            support,
+            payload.get("manual_controls") or {},
         )
 
     def _on_custom_source_edited(self) -> None:
@@ -871,7 +1092,26 @@ class MainWindow(QMainWindow):
         self._capabilities_key = None
         self._refresh_source_capabilities()
 
-    def _apply_capabilities(self, resolutions: list, fps_values: list) -> None:
+    def _apply_capabilities(
+        self,
+        resolutions: list,
+        fps_values: list,
+        auto_support: dict | None = None,
+        manual_controls: dict | None = None,
+    ) -> None:
+        if auto_support is not None:
+            self._auto_support = {
+                key: bool(auto_support.get(key, True))
+                for key in ("auto_white_balance", "auto_exposure", "auto_focus")
+            }
+        if manual_controls is not None:
+            self._manual_support = {
+                key: bool((manual_controls.get(key) or {}).get("supported", True))
+                for key in ("exposure", "balance", "focus")
+            }
+            self.server.set_manual_controls(
+                self._manual_support, manual_controls or None
+            )
         res_opts: list[tuple[int, int]] = []
         for item in resolutions:
             if not isinstance(item, (list, tuple)) or len(item) < 2:
@@ -894,7 +1134,15 @@ class MainWindow(QMainWindow):
                 fps_opts.append(value)
         if not res_opts or not fps_opts:
             return
-        key = (tuple(res_opts), tuple(fps_opts))
+        support_key = (
+            self._auto_support["auto_white_balance"],
+            self._auto_support["auto_exposure"],
+            self._auto_support["auto_focus"],
+            self._manual_support["exposure"],
+            self._manual_support["balance"],
+            self._manual_support["focus"],
+        )
+        key = (tuple(res_opts), tuple(fps_opts), support_key)
         if key == self._capabilities_key:
             return
         self._capabilities_key = key
@@ -984,9 +1232,14 @@ class MainWindow(QMainWindow):
             self._apply_patch({"streaming": False})
         if self.server.local_camera_active():
             self.server.stop_local_camera()
+        self._clear_preview()
         self._capabilities_key = None
         self._refresh_source_capabilities()
         self._update_stream_button()
+
+    def _clear_preview(self) -> None:
+        self.preview.clear_frame()
+        self._refresh_preview_idle_text()
 
     def _set_source_info(self, text: str = "", error: bool = False) -> None:
         if text:
@@ -1141,9 +1394,13 @@ class MainWindow(QMainWindow):
         if source.get("type") == "phone":
             next_state = not self.settings.streaming
             self._apply_patch({"streaming": next_state})
+            if not next_state:
+                self._clear_preview()
+            self._refresh_status()
             return
         if self.server.local_camera_active():
             self.server.stop_local_camera()
+            self._clear_preview()
         else:
             local_source = self._resolve_local_source()
             if local_source is None:
@@ -1317,6 +1574,16 @@ class MainWindow(QMainWindow):
                 self._apply_capabilities(
                     phone_caps.get("resolutions") or [],
                     phone_caps.get("fps") or [],
+                    {
+                        "auto_white_balance": True,
+                        "auto_exposure": True,
+                        "auto_focus": True,
+                    },
+                    {
+                        "exposure": {"supported": True},
+                        "balance": {"supported": True},
+                        "focus": {"supported": True},
+                    },
                 )
         local_active = bool(st.get("local_camera_active"))
         local_source = st.get("local_camera_source")
@@ -1324,10 +1591,12 @@ class MainWindow(QMainWindow):
         self._update_stream_button()
         phone_clients = int(st.get("phone_clients") or 0)
         stream_working = bool(st.get("connected")) and (
-            local_active or phone_clients > 0
+            local_active or (phone_clients > 0 and bool(self.settings.streaming))
         )
         self.controls_card.setVisible(stream_working)
         self.tech_card.setVisible(stream_working)
+        if not stream_working and self.preview._pixmap is not None:
+            self.preview.clear_frame()
         connected = bool(st.get("connected")) or phone_clients > 0
         if local_active:
             local_name = self._display_source_name(local_source)

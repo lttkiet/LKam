@@ -104,6 +104,71 @@ class TestPipeline(unittest.TestCase):
                 self.assertLess(int(decoded[:, -1].max()), 25, position)
                 pipeline.close()
 
+    def test_software_auto_requires_explicit_mode(self):
+        if cv2 is None or np is None:
+            self.skipTest("opencv not available")
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = AppConfig(enable_vcam=False, output_dir=Path(tmp))
+            frame = np.zeros((240, 320, 3), dtype=np.uint8)
+            frame[:, :, 0] = 20
+            frame[:, :, 1] = 30
+            frame[:, :, 2] = 80
+            settings = StreamSettings(width=320, height=240)
+            pipeline = FramePipeline(cfg, settings)
+            unchanged = pipeline.process_bgr(frame.copy())
+            decoded_unchanged = cv2.imdecode(
+                np.frombuffer(unchanged, dtype=np.uint8), cv2.IMREAD_COLOR
+            )
+            self.assertAlmostEqual(
+                float(decoded_unchanged.mean()), float(frame.mean()), delta=1.0
+            )
+            settings.update(
+                {
+                    "exposure_mode": "software_auto",
+                    "balance_mode": "software_auto",
+                    "focus_mode": "software_auto",
+                }
+            )
+            changed = pipeline.process_bgr(frame.copy())
+            decoded_changed = cv2.imdecode(
+                np.frombuffer(changed, dtype=np.uint8), cv2.IMREAD_COLOR
+            )
+            self.assertGreater(float(decoded_changed.mean()), float(frame.mean()) * 1.5)
+            pipeline.close()
+
+    def test_manual_mode_uses_software_only_without_hardware(self):
+        if cv2 is None or np is None:
+            self.skipTest("opencv not available")
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = AppConfig(enable_vcam=False, output_dir=Path(tmp))
+            frame = np.zeros((240, 320, 3), dtype=np.uint8)
+            frame[:, :, 0] = 40
+            frame[:, :, 1] = 60
+            frame[:, :, 2] = 100
+            settings = StreamSettings(
+                width=320,
+                height=240,
+                exposure_mode="manual",
+                exposure_value=100,
+            )
+            pipeline = FramePipeline(cfg, settings)
+            hardware_handled = pipeline.process_bgr(frame.copy())
+            decoded_hw = cv2.imdecode(
+                np.frombuffer(hardware_handled, dtype=np.uint8), cv2.IMREAD_COLOR
+            )
+            self.assertAlmostEqual(
+                float(decoded_hw.mean()), float(frame.mean()), delta=1.0
+            )
+            pipeline.set_manual_hardware_support(
+                {"exposure": False, "balance": True, "focus": True}
+            )
+            software_handled = pipeline.process_bgr(frame.copy())
+            decoded_sw = cv2.imdecode(
+                np.frombuffer(software_handled, dtype=np.uint8), cv2.IMREAD_COLOR
+            )
+            self.assertGreater(float(decoded_sw.mean()), float(frame.mean()) * 1.5)
+            pipeline.close()
+
     def test_overlay_shadow_matches_text_shape(self):
         if cv2 is None or np is None:
             self.skipTest("opencv not available")

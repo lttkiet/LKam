@@ -57,6 +57,90 @@ class FramePipeline:
         self.is_recording: bool = False
         self.recording_path: Path | None = None
         self.recording_started_at: float | None = None
+        self._sw_exp_gain: float | None = None
+        self._sw_wb_gains: Any = None
+        self._manual_hw_support = {
+            "exposure": True,
+            "balance": True,
+            "focus": True,
+        }
+
+    def set_manual_hardware_support(self, support: dict) -> None:
+        with self._lock:
+            self._manual_hw_support = {
+                key: bool(support.get(key, True))
+                for key in ("exposure", "balance", "focus")
+            }
+
+    def _apply_software_auto(self, frame_bgr: Any) -> Any:
+        s = self.settings
+        exp_auto = s.exposure_mode == "software_auto"
+        exp_manual = (
+            s.exposure_mode == "manual" and not self._manual_hw_support["exposure"]
+        )
+        wb_auto = s.balance_mode == "software_auto"
+        wb_manual = (
+            s.balance_mode == "manual" and not self._manual_hw_support["balance"]
+        )
+        focus_auto = s.focus_mode == "software_auto"
+        focus_manual = s.focus_mode == "manual" and not self._manual_hw_support["focus"]
+        if not (
+            exp_auto or exp_manual or wb_auto or wb_manual or focus_auto or focus_manual
+        ):
+            self._sw_exp_gain = None
+            self._sw_wb_gains = None
+            return frame_bgr
+        work = frame_bgr
+        if exp_auto:
+            mean_luma = float(work.mean())
+            target_gain = max(0.5, min(2.2, 128.0 / max(mean_luma, 1.0)))
+            if self._sw_exp_gain is None:
+                self._sw_exp_gain = target_gain
+            else:
+                self._sw_exp_gain = self._sw_exp_gain * 0.82 + target_gain * 0.18
+            work = cv2.convertScaleAbs(work, alpha=self._sw_exp_gain, beta=0)
+        elif exp_manual:
+            self._sw_exp_gain = None
+            factor = 0.25 + (s.exposure_value / 100.0) * 1.5
+            work = cv2.convertScaleAbs(work, alpha=factor, beta=0)
+        else:
+            self._sw_exp_gain = None
+        if wb_auto:
+            channel_means = work.mean(axis=(0, 1))
+            avg = float(channel_means.mean())
+            raw = np.clip(avg / np.maximum(channel_means, 1.0), 0.5, 2.0).astype(
+                np.float32
+            )
+            if self._sw_wb_gains is None:
+                self._sw_wb_gains = raw
+            else:
+                self._sw_wb_gains = self._sw_wb_gains * 0.85 + raw * 0.15
+            scaled = work.astype(np.float32) * self._sw_wb_gains.reshape(1, 1, 3)
+            work = np.clip(scaled, 0, 255).astype(np.uint8)
+        elif wb_manual:
+            self._sw_wb_gains = None
+            warmth = max(-1.0, min(1.0, (s.balance_temperature - 5000.0) / 3000.0))
+            gains = np.array(
+                [1.0 - 0.25 * warmth, 1.0, 1.0 + 0.25 * warmth], dtype=np.float32
+            )
+            scaled = work.astype(np.float32) * gains.reshape(1, 1, 3)
+            work = np.clip(scaled, 0, 255).astype(np.uint8)
+        else:
+            self._sw_wb_gains = None
+        if focus_auto:
+            small = cv2.resize(work, (160, 120), interpolation=cv2.INTER_AREA)
+            gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+            sharpness = float(cv2.Laplacian(gray, cv2.CV_32F).var())
+            if sharpness < 200.0:
+                amount = min(0.8, max(0.15, (200.0 - sharpness) / 200.0 * 0.8))
+                blurred = cv2.GaussianBlur(work, (0, 0), 1.0)
+                work = cv2.addWeighted(work, 1.0 + amount, blurred, -amount, 0)
+        elif focus_manual:
+            amount = (s.focus_value / 100.0) * 1.5
+            if amount > 0.01:
+                blurred = cv2.GaussianBlur(work, (0, 0), 1.0)
+                work = cv2.addWeighted(work, 1.0 + amount, blurred, -amount, 0)
+        return work
 
     def _ensure_vcam(self, width: int, height: int, fps: int) -> None:
         if not self.config.enable_vcam:
@@ -140,6 +224,8 @@ class FramePipeline:
                 0, min(zh - crop_h, int(round((zh - crop_h) * self.settings.zoom_y)))
             )
             frame_bgr = frame_bgr[y1 : y1 + crop_h, x1 : x1 + crop_w]
+
+        frame_bgr = self._apply_software_auto(frame_bgr)
 
         if self.settings.brightness != 0 or abs(self.settings.contrast - 1.0) > 0.01:
             frame_bgr = cv2.convertScaleAbs(

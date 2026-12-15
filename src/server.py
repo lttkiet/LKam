@@ -30,8 +30,10 @@ class WebcamServer:
 
     def notify_settings_changed(self) -> None:
         """Broadcast current settings to connected native Android clients."""
+        data = self.settings.to_dict()
         if self._h264_receiver is not None:
-            self._h264_receiver.send_settings(self.settings.to_dict())
+            self._h264_receiver.send_settings(data)
+        self._local_camera.apply_controls(data)
 
     def _on_native_patch(self, patch: dict) -> None:
         if patch.get("streaming") is True:
@@ -48,8 +50,17 @@ class WebcamServer:
             if self.on_remote_settings is not None:
                 self.on_remote_settings(updated)
         self._local_camera.start(
-            source, self.settings.width, self.settings.height, self.settings.fps
+            source,
+            self.settings.width,
+            self.settings.height,
+            self.settings.fps,
+            self.settings.to_dict(),
         )
+
+    def set_manual_controls(self, support: dict, ranges: dict | None = None) -> None:
+        self.pipeline.set_manual_hardware_support(support)
+        if ranges is not None:
+            self._local_camera.set_manual_ranges(ranges)
 
     def stop_local_camera(self) -> None:
         self._local_camera.stop()

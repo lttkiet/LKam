@@ -45,6 +45,40 @@ class TestConfig(unittest.TestCase):
         self.assertTrue(updated["flip_h"])
         self.assertEqual(updated["facing"], "user")
 
+    def test_per_feature_modes_and_values(self):
+        s = StreamSettings()
+        self.assertEqual(s.exposure_mode, "hardware_auto")
+        self.assertEqual(s.balance_mode, "hardware_auto")
+        self.assertEqual(s.focus_mode, "hardware_auto")
+        updated = s.update(
+            {
+                "exposure_mode": "software_auto",
+                "exposure_value": 80,
+                "balance_mode": "manual",
+                "balance_temperature": 6200,
+                "focus_mode": "manual",
+                "focus_value": 25,
+            }
+        )
+        self.assertEqual(updated["exposure_mode"], "software_auto")
+        self.assertEqual(updated["balance_mode"], "manual")
+        self.assertEqual(updated["focus_mode"], "manual")
+        self.assertEqual(updated["exposure_value"], 80)
+        self.assertEqual(updated["balance_temperature"], 6200)
+        self.assertEqual(updated["focus_value"], 25)
+        s.update(
+            {
+                "exposure_mode": "invalid",
+                "exposure_value": 500,
+                "balance_temperature": 100,
+                "focus_value": -5,
+            }
+        )
+        self.assertEqual(s.exposure_mode, "software_auto")
+        self.assertEqual(s.exposure_value, 100)
+        self.assertEqual(s.balance_temperature, 2000)
+        self.assertEqual(s.focus_value, 0)
+
     def test_invalid_updates_are_ignored(self):
         s = StreamSettings()
         s.update(
