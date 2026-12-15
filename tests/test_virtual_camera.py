@@ -13,8 +13,14 @@ class TestVirtualCameraPipe(unittest.TestCase):
     def test_frames_are_written_to_named_pipe(self):
         if vc.cv2 is None or vc.np is None:
             self.skipTest("opencv not available")
-        with mock.patch.object(
-            vc.WindowsNativeVirtualCamera, "_load_and_start_camera", lambda self: None
+        test_pipe = rf"\\.\pipe\lkam_vcam_frames_test_{os.getpid()}"
+        with (
+            mock.patch.object(vc, "PIPE_NAME", test_pipe),
+            mock.patch.object(
+                vc.WindowsNativeVirtualCamera,
+                "_load_and_start_camera",
+                lambda self: None,
+            ),
         ):
             camera = vc.WindowsNativeVirtualCamera(640, 480, 30)
             try:
@@ -23,7 +29,7 @@ class TestVirtualCameraPipe(unittest.TestCase):
                 while time.monotonic() < deadline and fd is None:
                     try:
                         fd = os.open(
-                            vc.PIPE_NAME, os.O_RDONLY | getattr(os, "O_BINARY", 0)
+                            test_pipe, os.O_RDONLY | getattr(os, "O_BINARY", 0)
                         )
                     except OSError:
                         time.sleep(0.02)
