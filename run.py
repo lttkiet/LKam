@@ -11,6 +11,7 @@ from pathlib import Path
 
 from src import adb
 from src.config import AppConfig, StreamSettings
+from src.local_camera import parse_camera_source
 from src.network import get_lan_ips
 from src.pipeline import FramePipeline
 from src.server import WebcamServer
@@ -18,7 +19,7 @@ from src.server import WebcamServer
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Use an Android phone as a virtual webcam over USB (ADB), Wi-Fi, or Bluetooth."
+        description="Turn any connected camera into a virtual webcam with image processing, overlays, and recording."
     )
     parser.add_argument(
         "--width", type=int, default=854, help="Target webcam width (default: 854)"
@@ -54,6 +55,13 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Run receiver without opening the PySide6 desktop window",
     )
+    parser.add_argument(
+        "--camera",
+        type=str,
+        default=None,
+        metavar="SOURCE",
+        help="Use a local camera index, device path (e.g. /dev/video0), or stream URL instead of the phone",
+    )
     return parser.parse_args()
 
 
@@ -61,12 +69,22 @@ def run_headless(
     config: AppConfig,
     server: WebcamServer,
     auto_adb: bool = False,
+    camera: str | None = None,
 ) -> None:
     server.start_sync()
+    if camera is not None:
+        try:
+            server.start_local_camera(parse_camera_source(camera))
+        except RuntimeError as exc:
+            print(f"[Camera] {exc}")
+            server.stop_sync()
+            return
     lan_ips = get_lan_ips()
     print("=" * 60)
     print(" LKam Native Receiver (Headless)")
     print("=" * 60)
+    if camera is not None:
+        print(f" Local Camera      : {camera}")
     print(
         f" Native App (H264) : {lan_ips[0] if lan_ips else '127.0.0.1'}:{config.h264_port} (Wi-Fi) | 127.0.0.1:{config.h264_port} (USB)"
     )
@@ -122,11 +140,18 @@ def main() -> None:
     if not args.headless:
         from src.desktop_ui import run_desktop_app
 
-        run_desktop_app(config, settings, pipeline, server, auto_adb=args.adb)
+        run_desktop_app(
+            config,
+            settings,
+            pipeline,
+            server,
+            auto_adb=args.adb,
+            initial_camera=args.camera,
+        )
         return
 
     with contextlib.suppress(KeyboardInterrupt):
-        run_headless(config, server, auto_adb=args.adb)
+        run_headless(config, server, auto_adb=args.adb, camera=args.camera)
 
 
 if __name__ == "__main__":

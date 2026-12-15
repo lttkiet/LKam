@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QMainWindow,
     QPushButton,
     QScrollArea,
@@ -23,6 +24,7 @@ from PySide6.QtWidgets import (
 
 from . import adb
 from .config import AppConfig, RESOLUTION_PRESETS, StreamSettings
+from .local_camera import discover_local_cameras, parse_camera_source
 from .pipeline import FramePipeline
 from .server import WebcamServer
 
@@ -220,6 +222,7 @@ class MainWindow(QMainWindow):
     toast_signal = Signal(str)
     remote_settings_signal = Signal(dict)
     adb_devices_signal = Signal(str)
+    camera_sources_signal = Signal(list)
 
     def __init__(
         self,
@@ -227,6 +230,7 @@ class MainWindow(QMainWindow):
         settings: StreamSettings,
         pipeline: FramePipeline,
         server: WebcamServer,
+        initial_camera: str | None = None,
     ) -> None:
         super().__init__()
         self.config = config
@@ -234,6 +238,7 @@ class MainWindow(QMainWindow):
         self.pipeline = pipeline
         self.server = server
         self._syncing_ui = False
+        self._stream_button_state: bool | None = None
         self._frame_lock = threading.Lock()
         self._pending_frame: tuple[bytes, int, int] | None = None
         self._frame_signal_pending = False
@@ -249,6 +254,7 @@ class MainWindow(QMainWindow):
 
         self._build_ui()
         self.adb_devices_signal.connect(self._set_adb_devices)
+        self.camera_sources_signal.connect(self._set_camera_sources)
         self.server.on_remote_settings = self.remote_settings_signal.emit
         self._sync_controls_from_settings()
 
@@ -256,6 +262,10 @@ class MainWindow(QMainWindow):
         self._status_timer.timeout.connect(self._refresh_status)
         self._status_timer.start(750)
         self._refresh_adb_devices()
+        self._refresh_camera_sources()
+        if initial_camera is not None:
+            self._set_custom_source(initial_camera)
+            self._toggle_stream()
 
     def _card(self) -> QFrame:
         frame = QFrame()
@@ -343,6 +353,7 @@ class MainWindow(QMainWindow):
         right_layout.setContentsMargins(0, 0, 6, 0)
         right_layout.setSpacing(12)
 
+        right_layout.addWidget(self._build_source_card())
         right_layout.addWidget(self._build_connect_card())
         right_layout.addWidget(self._build_controls_card())
         right_layout.addWidget(self._build_tech_card())
@@ -351,6 +362,42 @@ class MainWindow(QMainWindow):
         scroll.setWidget(right_container)
         body.addWidget(scroll, stretch=2)
         outer.addLayout(body, stretch=1)
+
+    def _build_source_card(self) -> QFrame:
+        card = self._card()
+        lay = QVBoxLayout(card)
+        lay.setContentsMargins(14, 14, 14, 14)
+        lay.setSpacing(8)
+
+        t = QLabel("Video Source")
+        t.setObjectName("SectionTitle")
+        lay.addWidget(t)
+
+        row = QHBoxLayout()
+        self.cmb_source = QComboBox()
+        self.cmb_source.addItem("Phone (Android app)", {"type": "phone"})
+        self.cmb_source.addItem("Custom camera / URL", {"type": "custom"})
+        self.cmb_source.currentIndexChanged.connect(self._on_source_changed)
+        self.btn_source_refresh = QPushButton("Refresh Cameras")
+        self.btn_source_refresh.clicked.connect(self._refresh_camera_sources)
+        row.addWidget(self.cmb_source, stretch=1)
+        row.addWidget(self.btn_source_refresh)
+        lay.addLayout(row)
+
+        self.txt_custom_source = QLineEdit()
+        self.txt_custom_source.setPlaceholderText(
+            "Camera index, /dev/video0, or rtsp://..."
+        )
+        self.txt_custom_source.setEnabled(False)
+        lay.addWidget(self.txt_custom_source)
+
+        self.lbl_source_info = QLabel(
+            "Phone source uses the Android app; local cameras capture directly."
+        )
+        self.lbl_source_info.setObjectName("Muted")
+        self.lbl_source_info.setWordWrap(True)
+        lay.addWidget(self.lbl_source_info)
+        return card
 
     def _build_connect_card(self) -> QFrame:
         card = self._card()
@@ -418,6 +465,16 @@ class MainWindow(QMainWindow):
         self.cmb_fps.currentIndexChanged.connect(self._on_fps_changed)
         row_fps.addWidget(self.cmb_fps)
         lay.addLayout(row_fps)
+
+        # Framing
+        row_frame = QHBoxLayout()
+        row_frame.addWidget(QLabel("Framing"))
+        self.cmb_framing = QComboBox()
+        self.cmb_framing.addItem("Fit (letterbox)", "fit")
+        self.cmb_framing.addItem("Fill (crop)", "fill")
+        self.cmb_framing.currentIndexChanged.connect(self._on_framing_changed)
+        row_frame.addWidget(self.cmb_framing)
+        lay.addLayout(row_frame)
 
         # Phone camera & Torch
         row_cam = QHBoxLayout()
@@ -536,6 +593,29 @@ class MainWindow(QMainWindow):
         row_fx.addWidget(self.btn_gray)
         lay.addLayout(row_fx)
 
+        # Text overlay
+        row_overlay = QHBoxLayout()
+        row_overlay.addWidget(QLabel("Overlay"))
+        self.txt_overlay = QLineEdit()
+        self.txt_overlay.setPlaceholderText("Text overlay ({time} supported)")
+        self.txt_overlay.textChanged.connect(self._on_overlay_text_changed)
+        row_overlay.addWidget(self.txt_overlay, stretch=1)
+        lay.addLayout(row_overlay)
+
+        row_overlay_pos = QHBoxLayout()
+        row_overlay_pos.addWidget(QLabel("Overlay Position"))
+        self.cmb_overlay_pos = QComboBox()
+        for label, value in (
+            ("Top Left", "top-left"),
+            ("Top Right", "top-right"),
+            ("Bottom Left", "bottom-left"),
+            ("Bottom Right", "bottom-right"),
+        ):
+            self.cmb_overlay_pos.addItem(label, value)
+        self.cmb_overlay_pos.currentIndexChanged.connect(self._on_overlay_pos_changed)
+        row_overlay_pos.addWidget(self.cmb_overlay_pos)
+        lay.addLayout(row_overlay_pos)
+
         sep = QFrame()
         sep.setFrameShape(QFrame.HLine)
         sep.setStyleSheet(
@@ -609,6 +689,16 @@ class MainWindow(QMainWindow):
                 if self.cmb_fps.itemData(i) == s.fps:
                     self.cmb_fps.setCurrentIndex(i)
                     break
+            for i in range(self.cmb_framing.count()):
+                if self.cmb_framing.itemData(i) == s.framing:
+                    self.cmb_framing.setCurrentIndex(i)
+                    break
+            for i in range(self.cmb_overlay_pos.count()):
+                if self.cmb_overlay_pos.itemData(i) == s.overlay_position:
+                    self.cmb_overlay_pos.setCurrentIndex(i)
+                    break
+            if self.txt_overlay.text() != s.overlay_text:
+                self.txt_overlay.setText(s.overlay_text)
             self.btn_back.setChecked(s.facing == "environment")
             self.btn_front.setChecked(s.facing == "user")
             self.btn_torch.setChecked(s.torch)
@@ -616,9 +706,7 @@ class MainWindow(QMainWindow):
             self.btn_flip_v.setChecked(s.flip_v)
             self.btn_rotate.setText(f"Rotate {s.rotation}°")
             self.btn_gray.setChecked(s.grayscale)
-            self.btn_stream.setText("Stop Stream" if s.streaming else "Start Stream")
-            self.btn_stream.setObjectName("Danger" if s.streaming else "Primary")
-            self.btn_stream.setStyle(self.btn_stream.style())
+            self._update_stream_button()
 
             self.sld_bright.setValue(s.brightness)
             self.sld_contrast.setValue(int(round(s.contrast * 100)))
@@ -631,10 +719,134 @@ class MainWindow(QMainWindow):
         finally:
             self._syncing_ui = False
 
+    def _selected_source(self) -> dict:
+        data = self.cmb_source.currentData() if hasattr(self, "cmb_source") else None
+        if isinstance(data, dict):
+            return data
+        return {"type": "phone"}
+
+    def _update_custom_source_enabled(self) -> None:
+        self.txt_custom_source.setEnabled(
+            self._selected_source().get("type") == "custom"
+        )
+
+    def _update_stream_button(self, active: bool | None = None) -> None:
+        if active is None:
+            source = self._selected_source()
+            if source.get("type") == "phone":
+                active = bool(self.settings.streaming)
+            else:
+                active = self.server.local_camera_active()
+        if active == self._stream_button_state:
+            return
+        self._stream_button_state = active
+        self.btn_stream.setText("Stop Stream" if active else "Start Stream")
+        self.btn_stream.setObjectName("Danger" if active else "Primary")
+        self.btn_stream.setStyle(self.btn_stream.style())
+
+    def _on_source_changed(self, _index: int = 0) -> None:
+        if self._syncing_ui:
+            return
+        self._update_custom_source_enabled()
+        if self.settings.streaming:
+            self._apply_patch({"streaming": False})
+        if self.server.local_camera_active():
+            self.server.stop_local_camera()
+        self._update_stream_button()
+        self._set_toast("Video source changed")
+
+    def _refresh_camera_sources(self) -> None:
+        self.btn_source_refresh.setEnabled(False)
+        self.lbl_source_info.setText("Scanning local cameras...")
+
+        def worker() -> None:
+            devices = discover_local_cameras()
+            self.camera_sources_signal.emit(devices)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _set_camera_sources(self, devices: list) -> None:
+        self.btn_source_refresh.setEnabled(True)
+        current = self._selected_source()
+        self._syncing_ui = True
+        try:
+            self.cmb_source.clear()
+            self.cmb_source.addItem("Phone (Android app)", {"type": "phone"})
+            for device in devices:
+                source = device.get("source")
+                label = device.get("label") or f"Camera {source}"
+                self.cmb_source.addItem(label, {"type": "local", "source": source})
+            self.cmb_source.addItem("Custom camera / URL", {"type": "custom"})
+            target = 0
+            for i in range(self.cmb_source.count()):
+                data = self.cmb_source.itemData(i)
+                if not isinstance(data, dict):
+                    continue
+                if (
+                    current.get("type") == "local"
+                    and data.get("type") == "local"
+                    and data.get("source") == current.get("source")
+                ) or (
+                    current.get("type") in ("phone", "custom")
+                    and data.get("type") == current.get("type")
+                ):
+                    target = i
+                    break
+            self.cmb_source.setCurrentIndex(target)
+            self._update_custom_source_enabled()
+        finally:
+            self._syncing_ui = False
+        self._update_stream_button()
+
+    def _set_custom_source(self, value: str) -> None:
+        self._syncing_ui = True
+        try:
+            for i in range(self.cmb_source.count()):
+                data = self.cmb_source.itemData(i)
+                if isinstance(data, dict) and data.get("type") == "custom":
+                    self.cmb_source.setCurrentIndex(i)
+                    break
+            self.txt_custom_source.setText(value)
+            self._update_custom_source_enabled()
+        finally:
+            self._syncing_ui = False
+        self._update_stream_button()
+
+    def _resolve_local_source(self) -> int | str | None:
+        source = self._selected_source()
+        if source.get("type") == "custom":
+            text = self.txt_custom_source.text().strip()
+            if not text:
+                self._set_toast("Enter a camera index, device path, or stream URL")
+                return None
+            return parse_camera_source(text)
+        if source.get("type") == "local":
+            return source.get("source")
+        return None
+
     def _toggle_stream(self) -> None:
-        next_state = not self.settings.streaming
-        self._apply_patch({"streaming": next_state})
-        self._set_toast("Stream requested" if next_state else "Stream stopped")
+        source = self._selected_source()
+        if source.get("type") == "phone":
+            next_state = not self.settings.streaming
+            self._apply_patch({"streaming": next_state})
+            self._set_toast("Stream requested" if next_state else "Stream stopped")
+            return
+        if self.server.local_camera_active():
+            self.server.stop_local_camera()
+            self._set_toast("Local camera stopped")
+        else:
+            local_source = self._resolve_local_source()
+            if local_source is None:
+                return
+            try:
+                self.server.start_local_camera(local_source)
+            except (RuntimeError, OSError) as exc:
+                self._set_toast(str(exc))
+                self._update_stream_button()
+                return
+            self._set_toast(f"Local camera started: {local_source}")
+        self._update_stream_button()
+        self._refresh_status()
 
     def _on_res_changed(self) -> None:
         if self._syncing_ui:
@@ -649,6 +861,25 @@ class MainWindow(QMainWindow):
         fps = self.cmb_fps.currentData()
         if fps:
             self._apply_patch({"fps": int(fps)})
+
+    def _on_framing_changed(self) -> None:
+        if self._syncing_ui:
+            return
+        data = self.cmb_framing.currentData()
+        if data:
+            self._apply_patch({"framing": data})
+
+    def _on_overlay_text_changed(self, text: str) -> None:
+        if self._syncing_ui:
+            return
+        self._apply_patch({"overlay_text": text})
+
+    def _on_overlay_pos_changed(self) -> None:
+        if self._syncing_ui:
+            return
+        data = self.cmb_overlay_pos.currentData()
+        if data:
+            self._apply_patch({"overlay_position": data})
 
     def _on_preview_pan(self, zx: float, zy: float) -> None:
         self._apply_patch({"zoom_x": zx, "zoom_y": zy})
@@ -670,6 +901,9 @@ class MainWindow(QMainWindow):
                 "zoom_y": 0.5,
                 "sharpness": 0.0,
                 "grayscale": False,
+                "framing": "fit",
+                "overlay_text": "",
+                "overlay_position": "bottom-left",
             }
         )
 
@@ -765,8 +999,15 @@ class MainWindow(QMainWindow):
 
     def _refresh_status(self) -> None:
         st = self.server.get_full_status()
+        local_active = bool(st.get("local_camera_active"))
+        local_source = st.get("local_camera_source")
+        local_error = str(st.get("local_camera_error") or "")
+        self._update_stream_button()
         connected = bool(st.get("connected")) or int(st.get("phone_clients") or 0) > 0
-        if st.get("active_transport"):
+        if local_active:
+            self.badge_stream.setText(f"Source: {local_source}")
+            self.badge_stream.setStyleSheet("color: #22c55e; border-color: #22c55e;")
+        elif st.get("active_transport"):
             peer = f" ({st['active_peer']})" if st.get("active_peer") else ""
             self.badge_stream.setText(f"Connected: {st['active_transport']}{peer}")
             self.badge_stream.setStyleSheet("color: #22c55e; border-color: #22c55e;")
@@ -776,6 +1017,15 @@ class MainWindow(QMainWindow):
         else:
             self.badge_stream.setText("Waiting for phone")
             self.badge_stream.setStyleSheet("")
+
+        if local_error:
+            self.lbl_source_info.setText(f"Camera error: {local_error}")
+        elif local_active:
+            self.lbl_source_info.setText(f"Local camera active: {local_source}")
+        else:
+            self.lbl_source_info.setText(
+                "Phone source uses the Android app; local cameras capture directly."
+            )
 
         self.badge_fps.setText(f"{float(st.get('fps') or 0):.1f} FPS")
 
@@ -874,6 +1124,7 @@ def run_desktop_app(
     pipeline: FramePipeline,
     server: WebcamServer,
     auto_adb: bool = False,
+    initial_camera: str | None = None,
 ) -> None:
     """Start the native receiver and run the PySide6 desktop UI."""
     server.start_sync()
@@ -889,7 +1140,7 @@ def run_desktop_app(
         threading.Thread(target=init_adb, daemon=True).start()
 
     app = QApplication.instance() or QApplication([])
-    win = MainWindow(config, settings, pipeline, server)
+    win = MainWindow(config, settings, pipeline, server, initial_camera=initial_camera)
     win.show()
     try:
         app.exec()

@@ -1,6 +1,6 @@
 # LKam
 
-Use your Android phone's camera as a cross-platform virtual webcam on **Linux** and **Windows**, over **USB (ADB)**, **Wi-Fi**, or **Bluetooth** (Linux desktop only) - powered by a native Android H.264 app and a native PySide6 desktop app.
+Turn any connected camera into a cross-platform virtual webcam on **Linux** and **Windows** — use a laptop webcam, USB webcam, camera/capture card, stream URL, or an Android phone camera over **USB (ADB)**, **Wi-Fi**, or **Bluetooth** (Linux desktop only). Every source passes through a middle processing layer for zooming, framing, overlays, and image adjustments before output to the virtual webcam.
 
 ## Features
 
@@ -10,8 +10,9 @@ Use your Android phone's camera as a cross-platform virtual webcam on **Linux** 
   - Front/Back flip, Torch toggle, and 360p/480p/720p/1080p switching.
   - Streaming is started and stopped from the desktop app over the control channel.
 - **Native Desktop App (`PySide6`)**:
+  - **Any camera source**: choose the Android phone app, auto-detected local/USB cameras, or a custom camera index/device path/stream URL (e.g. `/dev/video0` or `rtsp://...`).
   - Fixed live video preview with **drag-to-pan** and **scroll-wheel zoom**, plus independently scrollable controls.
-  - Real-time desktop image processing in OpenCV: **Brightness, Contrast, Saturation, Digital Zoom + Pan X/Y, Sharpness, Grayscale, Flip H/V, Rotate (aspect-ratio preserved)**.
+  - Middle processing layer in OpenCV: **Brightness, Contrast, Saturation, Digital Zoom + Pan X/Y, Sharpness, Grayscale, Flip H/V, Rotate, Framing (Fit letterbox / Fill crop), and text overlays with position and `{time}` substitution**.
   - **Virtual Webcam Output** via `pyvirtualcam` (Linux `v4l2loopback`, Windows OBS Virtual Camera / Unity Capture).
   - **Snapshot & Recording**: Save `.jpg` snapshots and `.mp4` video recordings to `~/Videos/LKam`.
 
@@ -63,6 +64,7 @@ python run.py --adb
 Options:
 
 - `--adb` — set up `adb reverse` tunnels (`:9000`, `:9001`) and launch the Android app automatically.
+- `--camera SOURCE` — use a local camera index, device path (e.g. `/dev/video0`), or stream URL as the video source: `python run.py --camera 0`.
 - `--headless` — run the H.264/Bluetooth/Discovery receiver without opening the PySide6 desktop window.
 - `--vcam-device /dev/video2` — target a specific `v4l2loopback` device on Linux.
 - `--no-vcam` — run in preview & recording mode without a virtual camera.

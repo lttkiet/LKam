@@ -8,6 +8,7 @@ from . import adb
 from .config import AppConfig, StreamSettings
 from .discovery import DiscoveryService
 from .h264_receiver import H264Receiver
+from .local_camera import CameraSource, LocalCameraSource
 from .network import get_lan_ips
 from .pipeline import FramePipeline
 
@@ -23,6 +24,7 @@ class WebcamServer:
         self.pipeline = pipeline
         self._h264_receiver: H264Receiver | None = None
         self._discovery: DiscoveryService | None = None
+        self._local_camera = LocalCameraSource(pipeline)
         self.on_remote_settings: Callable[[dict], None] | None = None
 
     def notify_settings_changed(self) -> None:
@@ -31,10 +33,31 @@ class WebcamServer:
             self._h264_receiver.send_settings(self.settings.to_dict())
 
     def _on_native_patch(self, patch: dict) -> None:
+        if patch.get("streaming") is True:
+            self.stop_local_camera()
         updated = self.settings.update(patch)
         self.notify_settings_changed()
         if self.on_remote_settings is not None:
             self.on_remote_settings(updated)
+
+    def start_local_camera(self, source: CameraSource) -> None:
+        if self.settings.streaming:
+            updated = self.settings.update({"streaming": False})
+            self.notify_settings_changed()
+            if self.on_remote_settings is not None:
+                self.on_remote_settings(updated)
+        self._local_camera.start(
+            source, self.settings.width, self.settings.height, self.settings.fps
+        )
+
+    def stop_local_camera(self) -> None:
+        self._local_camera.stop()
+
+    def local_camera_active(self) -> bool:
+        return self._local_camera.active
+
+    def local_camera_status(self) -> dict:
+        return self._local_camera.status()
 
     def _is_peer_allowed(self, ip: str) -> bool:
         if ip in ("127.0.0.1", "::1"):
@@ -66,6 +89,11 @@ class WebcamServer:
             if (native_clients > 0 and self._h264_receiver)
             else ""
         )
+        local_status = self._local_camera.status()
+        local_active = bool(local_status["active"])
+        if local_active:
+            active_transport = "Local Camera"
+            active_peer = str(local_status["source"] or "")
 
         status.update(
             {
@@ -73,7 +101,16 @@ class WebcamServer:
                 "native_clients": native_clients,
                 "active_transport": active_transport,
                 "active_peer": active_peer,
-                "codec": "H.264 (PyAV)" if native_clients > 0 else "Idle",
+                "local_camera_active": local_active,
+                "local_camera_source": local_status["source"],
+                "local_camera_error": local_status["error"],
+                "codec": (
+                    "Local Camera (OpenCV)"
+                    if local_active
+                    else "H.264 (PyAV)"
+                    if native_clients > 0
+                    else "Idle"
+                ),
                 "rx_kbps": self._h264_receiver.rx_kbps if self._h264_receiver else 0.0,
                 "total_bytes": self._h264_receiver.total_bytes
                 if self._h264_receiver
@@ -137,4 +174,5 @@ class WebcamServer:
         if self._h264_receiver is not None:
             self._h264_receiver.stop()
             self._h264_receiver = None
+        self._local_camera.stop()
         self.pipeline.close()

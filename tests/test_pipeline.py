@@ -38,10 +38,28 @@ class TestPipeline(unittest.TestCase):
                 settings.update({"rotation": 90, "flip_h": True})
                 transformed = pipeline.process_jpeg(sample_jpeg)
                 self.assertTrue(len(transformed) > 0)
-                decoded = cv2.imdecode(np.frombuffer(transformed, dtype=np.uint8), cv2.IMREAD_COLOR)
+                decoded = cv2.imdecode(
+                    np.frombuffer(transformed, dtype=np.uint8), cv2.IMREAD_COLOR
+                )
                 self.assertEqual(decoded.shape[:2], (240, 320))
                 # Left/right pillarbox columns should be black (aspect ratio preserved, not stretched)
                 self.assertEqual(int(decoded[120, 0].sum()), 0)
+
+                settings.update(
+                    {
+                        "rotation": 0,
+                        "flip_h": False,
+                        "framing": "fill",
+                        "overlay_text": "LKam {time}",
+                        "overlay_position": "top-right",
+                    }
+                )
+                overlaid = pipeline.process_jpeg(sample_jpeg)
+                decoded_overlay = cv2.imdecode(
+                    np.frombuffer(overlaid, dtype=np.uint8), cv2.IMREAD_COLOR
+                )
+                self.assertEqual(decoded_overlay.shape[:2], (240, 320))
+                self.assertNotEqual(overlaid, sample_jpeg)
 
                 rec_path = pipeline.start_recording()
                 pipeline.process_jpeg(sample_jpeg)

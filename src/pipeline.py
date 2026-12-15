@@ -167,6 +167,16 @@ class FramePipeline:
         h, w = frame_bgr.shape[:2]
         target_w, target_h = self.settings.width, self.settings.height
         if (w, h) != (target_w, target_h):
+            if self.settings.framing == "fill":
+                scale = max(target_w / w, target_h / h)
+                new_w = max(target_w, int(round(w * scale)))
+                new_h = max(target_h, int(round(h * scale)))
+                resized = cv2.resize(
+                    frame_bgr, (new_w, new_h), interpolation=cv2.INTER_LINEAR
+                )
+                x_off = max(0, (new_w - target_w) // 2)
+                y_off = max(0, (new_h - target_h) // 2)
+                return resized[y_off : y_off + target_h, x_off : x_off + target_w]
             scale = min(target_w / w, target_h / h)
             new_w = max(1, int(round(w * scale)))
             new_h = max(1, int(round(h * scale)))
@@ -180,6 +190,42 @@ class FramePipeline:
             y_off = (target_h - new_h) // 2
             canvas[y_off : y_off + new_h, x_off : x_off + new_w] = resized
             return canvas
+        return frame_bgr
+
+    def _apply_overlay(self, frame_bgr: Any) -> Any:
+        text = self.settings.overlay_text.strip()
+        if not text:
+            return frame_bgr
+        if "{time}" in text:
+            text = text.replace(
+                "{time}", dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            )
+        h, w = frame_bgr.shape[:2]
+        if h <= 0 or w <= 0:
+            return frame_bgr
+        font = cv2.FONT_HERSHEY_SIMPLEX
+        scale = max(0.4, min(1.6, w / 1000.0))
+        thickness = max(1, int(round(scale * 2)))
+        (text_w, text_h), baseline = cv2.getTextSize(text, font, scale, thickness)
+        margin = max(8, int(round(min(w, h) * 0.02)))
+        pos = self.settings.overlay_position
+        x = margin if pos.endswith("left") else w - margin - text_w
+        y = margin + text_h if pos.startswith("top") else h - margin - baseline
+        x = max(0, min(w - 1, x))
+        y = max(text_h, min(h - 1, y))
+        cv2.putText(
+            frame_bgr, text, (x, y), font, scale, (0, 0, 0), thickness + 2, cv2.LINE_AA
+        )
+        cv2.putText(
+            frame_bgr,
+            text,
+            (x, y),
+            font,
+            scale,
+            (255, 255, 255),
+            thickness,
+            cv2.LINE_AA,
+        )
         return frame_bgr
 
     def _record_frame_timing(self) -> None:
@@ -200,6 +246,7 @@ class FramePipeline:
         self.source_width = int(sw)
         self.source_height = int(sh)
         frame_bgr = self._apply_transforms(frame_bgr)
+        frame_bgr = self._apply_overlay(frame_bgr)
         h, w = frame_bgr.shape[:2]
 
         # Feed virtual camera or native UI callback
@@ -258,6 +305,8 @@ class FramePipeline:
             or s.zoom > 1.01
             or s.sharpness > 0.01
             or s.grayscale
+            or s.framing != "fit"
+            or bool(s.overlay_text.strip())
         )
 
     def process_bgr(self, frame_bgr: Any) -> bytes:

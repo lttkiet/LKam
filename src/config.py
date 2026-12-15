@@ -12,6 +12,13 @@ FacingMode = Literal["environment", "user"]
 
 VALID_ROTATIONS: tuple[int, ...] = (0, 90, 180, 270)
 VALID_FACINGS: tuple[str, ...] = ("environment", "user")
+VALID_FRAMINGS: tuple[str, ...] = ("fit", "fill")
+VALID_OVERLAY_POSITIONS: tuple[str, ...] = (
+    "top-left",
+    "top-right",
+    "bottom-left",
+    "bottom-right",
+)
 RESOLUTION_PRESETS: dict[str, tuple[int, int]] = {
     "360p": (640, 360),
     "480p": (854, 480),
@@ -59,6 +66,9 @@ class StreamSettings:
     zoom_y: float = 0.5
     sharpness: float = 0.0
     grayscale: bool = False
+    framing: str = "fit"
+    overlay_text: str = ""
+    overlay_position: str = "bottom-left"
     streaming: bool = False
 
     def __post_init__(self) -> None:
@@ -117,6 +127,15 @@ class StreamSettings:
             self.sharpness = round(max(0.0, min(2.0, float(patch["sharpness"]))), 2)
         if "grayscale" in patch and isinstance(patch["grayscale"], bool):
             self.grayscale = patch["grayscale"]
+        if "framing" in patch and patch["framing"] in VALID_FRAMINGS:
+            self.framing = patch["framing"]
+        if "overlay_text" in patch and isinstance(patch["overlay_text"], str):
+            self.overlay_text = patch["overlay_text"][:120]
+        if (
+            "overlay_position" in patch
+            and patch["overlay_position"] in VALID_OVERLAY_POSITIONS
+        ):
+            self.overlay_position = patch["overlay_position"]
         if "streaming" in patch and isinstance(patch["streaming"], bool):
             self.streaming = patch["streaming"]
 
