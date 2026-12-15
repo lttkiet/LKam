@@ -13,8 +13,8 @@ Turn any connected camera into a cross-platform virtual webcam on **Linux** and 
 - **Native Android App (`android/`)**:
   - Uses Android `Camera2` + hardware `MediaCodec` (`video/avc`) streaming Annex-B H.264 over TCP (`:9000`) or Bluetooth RFCOMM (`ch 4`).
   - Supports **USB (`127.0.0.1` via `adb reverse`)**, **Wi-Fi (UDP auto-discovery + mutual confirmation, approved phones only)**, and **Bluetooth Fast Mode (`360p`, `650 kbps` CBR)**.
-  - Front/Back flip, Torch toggle, and 360p/480p/720p/1080p switching.
-  - Streaming is started and stopped from the desktop app over the control channel.
+  - Minimal phone UI: transport selector, **Screen Off** toggle (keeps streaming active and blacks out the display; tap to wake), and Details.
+  - Camera choice, resolution, torch, and image controls are driven from the desktop host over the control channel; streaming starts and stops from the desktop app.
 - **Native Desktop App (`PySide6`)**:
   - **Any camera source**: choose the Android phone app, auto-detected local/USB cameras, or a custom camera index/device path/stream URL (e.g. `/dev/video0` or `rtsp://...`).
   - Fixed live video preview with **drag-to-pan** and **scroll-wheel zoom**, plus independently scrollable controls.

@@ -36,6 +36,7 @@ import android.view.View;
 import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
@@ -80,11 +81,12 @@ public class MainActivity extends Activity {
     private TextView techText;
     private EditText hostInput;
     private Button btnMode;
-    private Button btnFlip;
-    private Button btnTorch;
-    private Button btnRes;
+    private Button btnScreenOff;
     private Button btnTechToggle;
+    private View screenOffOverlay;
     private boolean showTechDetails = false;
+    private boolean screenOff = false;
+    private float previousScreenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE;
 
     private static final int MODE_USB = 0;
     private static final int MODE_WIFI = 1;
@@ -112,7 +114,6 @@ public class MainActivity extends Activity {
     private final Object controlLock = new Object();
     private final AtomicInteger controlGeneration = new AtomicInteger(0);
     private volatile Socket controlSocket;
-    private volatile OutputStream controlOut;
     private final AtomicBoolean wifiListenerRunning = new AtomicBoolean(false);
     private Thread wifiListenerThread;
     private volatile DatagramSocket wifiListenSock;
@@ -130,7 +131,6 @@ public class MainActivity extends Activity {
         {1280, 720, 4000000},
         {1920, 1080, 6000000}
     };
-    private final String[] resLabels = {"360p", "480p", "720p", "1080p"};
     private int targetFps = 30;
     private String activeCameraId = null;
     private Size captureSize = new Size(854, 480);
@@ -239,33 +239,19 @@ public class MainActivity extends Activity {
         });
         LinearLayout.LayoutParams hostLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
         hostRow.addView(hostInput, hostLp);
-
-        btnRes = makeButton(resLabels[resIndex], "#222633");
-        LinearLayout.LayoutParams resLp = new LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        resLp.setMargins(10, 0, 0, 0);
-        btnRes.setOnClickListener(v -> cycleResolution());
-        hostRow.addView(btnRes, resLp);
         root.addView(hostRow);
 
-        // Secondary camera controls row (separated from primary thumb capture button)
         LinearLayout secRow = new LinearLayout(this);
         secRow.setOrientation(LinearLayout.HORIZONTAL);
         secRow.setPadding(0, 0, 0, 10);
 
-        btnFlip = makeButton("Cam: Back", "#222633");
-        LinearLayout.LayoutParams flipLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        btnFlip.setOnClickListener(v -> switchCamera());
-        secRow.addView(btnFlip, flipLp);
-
-        btnTorch = makeButton("Torch: Off", "#222633");
-        LinearLayout.LayoutParams torchLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        torchLp.setMargins(10, 0, 0, 0);
-        btnTorch.setOnClickListener(v -> toggleTorch());
-        secRow.addView(btnTorch, torchLp);
+        btnScreenOff = makeButton("Screen Off", "#222633");
+        LinearLayout.LayoutParams screenLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        btnScreenOff.setOnClickListener(v -> setScreenOff(!screenOff));
+        secRow.addView(btnScreenOff, screenLp);
 
         btnTechToggle = makeButton("Details", "#222633");
-        LinearLayout.LayoutParams techBtnLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.85f);
+        LinearLayout.LayoutParams techBtnLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
         techBtnLp.setMargins(10, 0, 0, 0);
         btnTechToggle.setOnClickListener(v -> {
             showTechDetails = !showTechDetails;
@@ -274,7 +260,47 @@ public class MainActivity extends Activity {
         });
         secRow.addView(btnTechToggle, techBtnLp);
         root.addView(secRow);
-        setContentView(root);
+
+        screenOffOverlay = new View(this);
+        screenOffOverlay.setBackgroundColor(Color.BLACK);
+        screenOffOverlay.setContentDescription("Tap to wake screen");
+        screenOffOverlay.setVisibility(View.GONE);
+        screenOffOverlay.setOnClickListener(v -> setScreenOff(false));
+
+        FrameLayout container = new FrameLayout(this);
+        container.addView(root, new FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        container.addView(screenOffOverlay, new FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        setContentView(container);
+    }
+
+    private void setScreenOff(boolean enable) {
+        if (screenOff == enable) return;
+        screenOff = enable;
+        WindowManager.LayoutParams lp = getWindow().getAttributes();
+        View decor = getWindow().getDecorView();
+        if (enable) {
+            previousScreenBrightness = lp.screenBrightness;
+            lp.screenBrightness = 0f;
+            getWindow().setAttributes(lp);
+            decor.setSystemUiVisibility(
+                View.SYSTEM_UI_FLAG_FULLSCREEN
+                    | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                    | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                    | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                    | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                    | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
+            screenOffOverlay.setVisibility(View.VISIBLE);
+            screenOffOverlay.bringToFront();
+            btnScreenOff.setText("Screen Off: On");
+        } else {
+            lp.screenBrightness = previousScreenBrightness;
+            getWindow().setAttributes(lp);
+            decor.setSystemUiVisibility(View.SYSTEM_UI_FLAG_VISIBLE);
+            screenOffOverlay.setVisibility(View.GONE);
+            btnScreenOff.setText("Screen Off");
+        }
     }
 
     private GradientDrawable makeRoundedBg(String hexBg, float radiusPx) {
@@ -325,6 +351,9 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onPause() {
+        if (screenOff) {
+            setScreenOff(false);
+        }
         paused = true;
         stopWifiListener();
         stopControlClient();
@@ -542,7 +571,6 @@ public class MainActivity extends Activity {
             if (resIndex != 0) {
                 switchingCamera = true;
                 resIndex = 0; // 360p fast mode for Bluetooth (~1 Mbps ceiling)
-                btnRes.setText(resLabels[resIndex]);
                 openCameraPreviewOnly();
             } else if (wasStreaming && bgHandler != null && cameraDevice != null) {
                 switchingCamera = false;
@@ -1040,7 +1068,6 @@ public class MainActivity extends Activity {
                             return;
                         }
                         controlSocket = s;
-                        controlOut = s.getOutputStream();
                     }
                     BufferedReader reader = new BufferedReader(new InputStreamReader(s.getInputStream(), "UTF-8"));
                     String line;
@@ -1056,7 +1083,6 @@ public class MainActivity extends Activity {
                     synchronized (controlLock) {
                         if (controlSocket == s) {
                             controlSocket = null;
-                            controlOut = null;
                         }
                     }
                     if (s != null) {
@@ -1079,27 +1105,12 @@ public class MainActivity extends Activity {
                 try { controlSocket.close(); } catch (IOException ignored) {}
                 controlSocket = null;
             }
-            controlOut = null;
         }
         Thread t = controlThread;
         controlThread = null;
         if (t != null && t != Thread.currentThread()) {
             try { t.join(250); } catch (InterruptedException ignored) {}
         }
-    }
-
-    private void sendControlPatch(String jsonLine) {
-        final OutputStream os = controlOut;
-        if (os == null) return;
-        new Thread(() -> {
-            synchronized (controlLock) {
-                if (controlOut != os) return;
-                try {
-                    os.write((jsonLine + "\n").getBytes("UTF-8"));
-                    os.flush();
-                } catch (Exception ignored) {}
-            }
-        }, "CtrlSend").start();
     }
 
     private void handleRemoteSettings(String jsonLine) {
@@ -1125,8 +1136,6 @@ public class MainActivity extends Activity {
                 boolean needReopen = (nextResIndex != resIndex) || (fps != targetFps) || (wantFront != useFront);
                 if (wantTorch != torchOn) {
                     torchOn = wantTorch;
-                    btnTorch.setText(torchOn ? "Torch: On" : "Torch: Off");
-                    btnTorch.setBackground(makeRoundedBg(torchOn ? "#D97706" : "#222633", 18));
                     if (!needReopen && captureSession != null && previewRequestBuilder != null && bgHandler != null) {
                         bgHandler.post(() -> {
                             try {
@@ -1145,10 +1154,6 @@ public class MainActivity extends Activity {
                     resIndex = nextResIndex;
                     targetFps = Math.max(5, Math.min(60, fps));
                     useFront = wantFront;
-                    btnFlip.setText(useFront ? "Cam: Front" : "Cam: Back");
-                    btnTorch.setEnabled(!useFront);
-                    btnTorch.setAlpha(useFront ? 0.45f : 1.0f);
-                    btnRes.setText(resLabels[resIndex]);
                     openCameraPreviewOnly();
                 } else if (wantStream && !streaming.get()) {
                     startStreaming();
@@ -1157,46 +1162,6 @@ public class MainActivity extends Activity {
                 }
             });
         } catch (Exception ignored) {}
-    }
-
-    private void switchCamera() {
-        boolean wasStreaming = streaming.get();
-        switchingCamera = true;
-        resumeStreamAfterOpen = wasStreaming;
-        if (wasStreaming) stopStreaming();
-        useFront = !useFront;
-        btnFlip.setText(useFront ? "Cam: Front" : "Cam: Back");
-        btnTorch.setEnabled(!useFront);
-        btnTorch.setAlpha(useFront ? 0.45f : 1.0f);
-        sendControlPatch("{\"facing\":\"" + (useFront ? "user" : "environment") + "\"}");
-        openCameraPreviewOnly();
-    }
-
-    private void toggleTorch() {
-        if (useFront) return;
-        torchOn = !torchOn;
-        btnTorch.setText(torchOn ? "Torch: On" : "Torch: Off");
-        btnTorch.setBackground(makeRoundedBg(torchOn ? "#D97706" : "#222633", 18));
-        sendControlPatch("{\"torch\":" + torchOn + "}");
-        if (captureSession != null && previewRequestBuilder != null && bgHandler != null) {
-            bgHandler.post(() -> {
-                try {
-                    applyRequestOptions(previewRequestBuilder);
-                    captureSession.setRepeatingRequest(previewRequestBuilder.build(), null, bgHandler);
-                } catch (Exception ignored) {}
-            });
-        }
-    }
-
-    private void cycleResolution() {
-        boolean wasStreaming = streaming.get();
-        switchingCamera = true;
-        resumeStreamAfterOpen = wasStreaming;
-        if (wasStreaming) stopStreaming();
-        resIndex = (resIndex + 1) % resolutions.length;
-        btnRes.setText(resLabels[resIndex]);
-        sendControlPatch("{\"width\":" + resolutions[resIndex][0] + ",\"height\":" + resolutions[resIndex][1] + "}");
-        openCameraPreviewOnly();
     }
 
     private void setUiStatus(String text, String hexColor) {
