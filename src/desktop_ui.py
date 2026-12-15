@@ -216,9 +216,10 @@ class PreviewLabel(QLabel):
     def _render_scaled(self) -> None:
         if self._pixmap is None or self._pixmap.isNull():
             return
-        scaled = self._pixmap.scaled(
-            self.size(), Qt.KeepAspectRatio, Qt.FastTransformation
-        )
+        target = self.contentsRect().size()
+        if target.width() <= 0 or target.height() <= 0:
+            return
+        scaled = self._pixmap.scaled(target, Qt.KeepAspectRatio, Qt.FastTransformation)
         self.setPixmap(scaled)
 
     def resizeEvent(self, event: Any) -> None:
