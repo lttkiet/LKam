@@ -12,7 +12,15 @@ FacingMode = Literal["environment", "user"]
 
 VALID_ROTATIONS: tuple[int, ...] = (0, 90, 180, 270)
 VALID_FACINGS: tuple[str, ...] = ("environment", "user")
-VALID_FRAMINGS: tuple[str, ...] = ("fit", "fill")
+VALID_FRAMINGS: tuple[str, ...] = (
+    "fit",
+    "fill",
+    "fill-top",
+    "fill-bottom",
+    "fill-left",
+    "fill-right",
+    "stretch",
+)
 VALID_OVERLAY_POSITIONS: tuple[str, ...] = (
     "top-left",
     "top-right",

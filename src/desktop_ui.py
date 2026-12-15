@@ -433,9 +433,14 @@ class MainWindow(QMainWindow):
         right_layout.setSpacing(12)
 
         right_layout.addWidget(self._build_source_card())
-        right_layout.addWidget(self._build_connect_card())
-        right_layout.addWidget(self._build_controls_card())
-        right_layout.addWidget(self._build_tech_card())
+        self.connect_card = self._build_connect_card()
+        right_layout.addWidget(self.connect_card)
+        self.controls_card = self._build_controls_card()
+        self.controls_card.hide()
+        right_layout.addWidget(self.controls_card)
+        self.tech_card = self._build_tech_card()
+        self.tech_card.hide()
+        right_layout.addWidget(self.tech_card)
         right_layout.addStretch()
 
         scroll.setWidget(right_container)
@@ -540,8 +545,16 @@ class MainWindow(QMainWindow):
         row_frame = QHBoxLayout()
         row_frame.addWidget(QLabel("Framing"))
         self.cmb_framing = QComboBox()
-        self.cmb_framing.addItem("Fit (letterbox)", "fit")
-        self.cmb_framing.addItem("Fill (crop)", "fill")
+        for label, value in (
+            ("Fit (letterbox)", "fit"),
+            ("Fill (center crop)", "fill"),
+            ("Fill top", "fill-top"),
+            ("Fill bottom", "fill-bottom"),
+            ("Fill left", "fill-left"),
+            ("Fill right", "fill-right"),
+            ("Stretch", "stretch"),
+        ):
+            self.cmb_framing.addItem(label, value)
         self.cmb_framing.currentIndexChanged.connect(self._on_framing_changed)
         row_frame.addWidget(self.cmb_framing)
         lay.addLayout(row_frame)
@@ -796,6 +809,8 @@ class MainWindow(QMainWindow):
         is_phone = self._selected_source().get("type") == "phone"
         if hasattr(self, "phone_controls"):
             self.phone_controls.setVisible(is_phone)
+        if hasattr(self, "connect_card"):
+            self.connect_card.setVisible(is_phone)
 
     def _display_source_name(self, source: object) -> str:
         if source is None:
@@ -1307,7 +1322,13 @@ class MainWindow(QMainWindow):
         local_source = st.get("local_camera_source")
         local_error = str(st.get("local_camera_error") or "")
         self._update_stream_button()
-        connected = bool(st.get("connected")) or int(st.get("phone_clients") or 0) > 0
+        phone_clients = int(st.get("phone_clients") or 0)
+        stream_working = bool(st.get("connected")) and (
+            local_active or phone_clients > 0
+        )
+        self.controls_card.setVisible(stream_working)
+        self.tech_card.setVisible(stream_working)
+        connected = bool(st.get("connected")) or phone_clients > 0
         if local_active:
             local_name = self._display_source_name(local_source)
             self.badge_stream.setText(f"Source: {local_name}")

@@ -53,7 +53,7 @@ class TestConfig(unittest.TestCase):
                 "rotation": 45,
                 "facing": "sideways",
                 "fps": 200,
-                "framing": "stretch",
+                "framing": "squish",
                 "overlay_position": "center",
             }
         )

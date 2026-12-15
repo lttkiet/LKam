@@ -104,7 +104,7 @@ class TestPipeline(unittest.TestCase):
                 self.assertLess(int(decoded[:, -1].max()), 25, position)
                 pipeline.close()
 
-    def test_overlay_outline_matches_text_outline(self):
+    def test_overlay_shadow_matches_text_shape(self):
         if cv2 is None or np is None:
             self.skipTest("opencv not available")
         with tempfile.TemporaryDirectory() as tmp:
@@ -119,17 +119,15 @@ class TestPipeline(unittest.TestCase):
             frame = np.full((480, 720, 3), 128, dtype=np.uint8)
             rendered = pipeline._apply_overlay(frame)
             white = rendered.min(axis=2) > 200
-            dark = rendered.max(axis=2) < 40
+            shadow = rendered.max(axis=2) < 100
             wy, wx = np.where(white)
-            dy, dx = np.where(dark)
+            sy, sx = np.where(shadow)
             self.assertGreater(len(wx), 0)
-            self.assertGreater(len(dx), 0)
-            left_outline = int(wx.min() - dx.min())
-            right_outline = int(dx.max() - wx.max())
-            top_outline = int(wy.min() - dy.min())
-            bottom_outline = int(dy.max() - wy.max())
-            self.assertLessEqual(abs(left_outline - right_outline), 2)
-            self.assertLessEqual(abs(top_outline - bottom_outline), 2)
+            self.assertGreater(len(sx), 0)
+            self.assertGreaterEqual(int(sx.min()), int(wx.min()) - 1)
+            self.assertGreaterEqual(int(sy.min()), int(wy.min()) - 1)
+            self.assertLessEqual(int(sx.max()) - int(wx.max()), 3)
+            self.assertLessEqual(int(sy.max()) - int(wy.max()), 3)
             pipeline.close()
 
 

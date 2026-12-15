@@ -167,15 +167,35 @@ class FramePipeline:
         h, w = frame_bgr.shape[:2]
         target_w, target_h = self.settings.width, self.settings.height
         if (w, h) != (target_w, target_h):
-            if self.settings.framing == "fill":
+            framing = self.settings.framing
+            if framing == "stretch":
+                return cv2.resize(
+                    frame_bgr,
+                    (target_w, target_h),
+                    interpolation=cv2.INTER_LINEAR,
+                )
+            if framing.startswith("fill"):
                 scale = max(target_w / w, target_h / h)
                 new_w = max(target_w, int(round(w * scale)))
                 new_h = max(target_h, int(round(h * scale)))
                 resized = cv2.resize(
                     frame_bgr, (new_w, new_h), interpolation=cv2.INTER_LINEAR
                 )
-                x_off = max(0, (new_w - target_w) // 2)
-                y_off = max(0, (new_h - target_h) // 2)
+                if framing == "fill-left":
+                    x_off = 0
+                    y_off = max(0, (new_h - target_h) // 2)
+                elif framing == "fill-right":
+                    x_off = max(0, new_w - target_w)
+                    y_off = max(0, (new_h - target_h) // 2)
+                elif framing == "fill-top":
+                    x_off = max(0, (new_w - target_w) // 2)
+                    y_off = 0
+                elif framing == "fill-bottom":
+                    x_off = max(0, (new_w - target_w) // 2)
+                    y_off = max(0, new_h - target_h)
+                else:
+                    x_off = max(0, (new_w - target_w) // 2)
+                    y_off = max(0, (new_h - target_h) // 2)
                 return resized[y_off : y_off + target_h, x_off : x_off + target_w]
             scale = min(target_w / w, target_h / h)
             new_w = max(1, int(round(w * scale)))
@@ -208,8 +228,8 @@ class FramePipeline:
         scale = max(0.4, min(1.6, w / 1000.0))
         while True:
             thickness = max(1, int(round(scale * 2)))
-            outline_px = max(1, int(round(scale * 2)))
-            padding = margin + thickness + outline_px + 2
+            shadow_offset = max(1, int(round(scale * 1.5)))
+            padding = margin + thickness + shadow_offset + 2
             max_w = max(1, w - 2 * padding)
             max_h = max(1, h - 2 * padding)
             lines: list[str] = []
@@ -254,14 +274,16 @@ class FramePipeline:
                 cv2.LINE_AA,
             )
             cursor_y += line_h + baseline + gap
-        kernel_size = 2 * outline_px + 1
-        kernel = np.ones((kernel_size, kernel_size), dtype=np.uint8)
-        outline = cv2.dilate(mask, kernel, iterations=1)
-        outline_idx = outline > 0
-        if np.any(outline_idx):
-            alpha = (outline[outline_idx].astype(np.float32) / 255.0)[:, None]
-            frame_bgr[outline_idx] = (
-                frame_bgr[outline_idx].astype(np.float32) * (1.0 - alpha)
+        shadow = np.zeros_like(mask)
+        if shadow_offset > 0:
+            shadow[shadow_offset:, shadow_offset:] = mask[
+                :-shadow_offset, :-shadow_offset
+            ]
+        shadow_idx = shadow > 0
+        if np.any(shadow_idx):
+            alpha = (shadow[shadow_idx].astype(np.float32) / 255.0 * 0.75)[:, None]
+            frame_bgr[shadow_idx] = (
+                frame_bgr[shadow_idx].astype(np.float32) * (1.0 - alpha)
             ).astype(np.uint8)
         fill_idx = mask > 0
         if np.any(fill_idx):
