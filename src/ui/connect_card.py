@@ -2,18 +2,18 @@
 
 from __future__ import annotations
 
-from typing import Callable
+from collections.abc import Callable
 
 from PySide6.QtWidgets import (
-    QHBoxLayout,
     QFrame,
+    QHBoxLayout,
     QLabel,
     QPushButton,
     QVBoxLayout,
     QWidget,
 )
 
-from .widgets import Icon, section_label
+from .widgets import section_label
 
 AdbConnect = Callable[[], None]
 AdbRefresh = Callable[[], None]

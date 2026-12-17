@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import math
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen, QPolygonF
+from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QPolygonF
 from PySide6.QtWidgets import (
     QAbstractButton,
     QComboBox,
@@ -23,11 +24,8 @@ from PySide6.QtWidgets import (
 from .styles import (
     ACCENT,
     BG,
-    BORDER,
     BORDER_STRONG,
-    INNER_BG,
     INNER_BG_HOVER,
-    TEXT,
     TEXT_MUTED,
 )
 

@@ -20,7 +20,7 @@ class TechCard(QFrame):
         lay.addWidget(section_label("STREAM TELEMETRY"))
         self.lbl_tech = QLabel("Waiting for telemetry...")
         self.lbl_tech.setObjectName("MonoBox")
-        self.lbl_tech.setWordWrap(True)
+        self.lbl_tech.setWordWrap(False)
         self.lbl_tech.setTextInteractionFlags(self.lbl_tech.textInteractionFlags())
         lay.addWidget(self.lbl_tech)
         self.lbl_tech.setStyleSheet(

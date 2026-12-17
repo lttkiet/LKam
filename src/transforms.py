@@ -11,7 +11,7 @@ mutated in place.
 
 from __future__ import annotations
 
-from typing import Any, Optional, Tuple
+from typing import Any
 
 try:
     import cv2  # type: ignore
@@ -23,7 +23,7 @@ except ImportError:  # pragma: no cover - handled gracefully at runtime
 from .config import StreamSettings
 
 # A normalized box is (x, y, width, height) with all components in [0, 1].
-NormalizedBox = Optional[Tuple[float, float, float, float]]
+NormalizedBox = tuple[float, float, float, float] | None
 
 
 def apply_geometry(frame_bgr: Any, settings: StreamSettings) -> Any:
@@ -48,10 +48,10 @@ def apply_geometry(frame_bgr: Any, settings: StreamSettings) -> Any:
 
     if settings.zoom > 1.01:
         zh, zw = frame_bgr.shape[:2]
-        crop_w = max(2, int(round(zw / settings.zoom)))
-        crop_h = max(2, int(round(zh / settings.zoom)))
-        x1 = max(0, min(zw - crop_w, int(round((zw - crop_w) * settings.zoom_x))))
-        y1 = max(0, min(zh - crop_h, int(round((zh - crop_h) * settings.zoom_y))))
+        crop_w = max(2, round(zw / settings.zoom))
+        crop_h = max(2, round(zh / settings.zoom))
+        x1 = max(0, min(zw - crop_w, round((zw - crop_w) * settings.zoom_x)))
+        y1 = max(0, min(zh - crop_h, round((zh - crop_h) * settings.zoom_y)))
         frame_bgr = frame_bgr[y1 : y1 + crop_h, x1 : x1 + crop_w]
 
     return frame_bgr
@@ -61,7 +61,7 @@ def apply_adjustments(
     frame_bgr: Any,
     settings: StreamSettings,
     face_box: NormalizedBox = None,
-) -> Tuple[Any, NormalizedBox]:
+) -> tuple[Any, NormalizedBox]:
     """Apply brightness/contrast, saturation/grayscale, sharpness, and framing.
 
     Returns ``(processed_frame, face_box_in_output_coords)`` where the face box
@@ -102,8 +102,8 @@ def apply_adjustments(
             return out, _map_box_to_output(face_box, w, h, target_w, target_h, framing)
         if framing.startswith("fill"):
             scale = max(target_w / w, target_h / h)
-            new_w = max(target_w, int(round(w * scale)))
-            new_h = max(target_h, int(round(h * scale)))
+            new_w = max(target_w, round(w * scale))
+            new_h = max(target_h, round(h * scale))
             resized = cv2.resize(
                 frame_bgr, (new_w, new_h), interpolation=cv2.INTER_LINEAR
             )
@@ -125,8 +125,8 @@ def apply_adjustments(
             out = resized[y_off : y_off + target_h, x_off : x_off + target_w]
             return out, _map_box_to_output(face_box, w, h, target_w, target_h, framing)
         scale = min(target_w / w, target_h / h)
-        new_w = max(1, int(round(w * scale)))
-        new_h = max(1, int(round(h * scale)))
+        new_w = max(1, round(w * scale))
+        new_h = max(1, round(h * scale))
         resized = cv2.resize(frame_bgr, (new_w, new_h), interpolation=cv2.INTER_LINEAR)
         if (new_w, new_h) == (target_w, target_h):
             return resized, _map_box_to_output(
@@ -144,7 +144,7 @@ def apply_transforms(
     frame_bgr: Any,
     settings: StreamSettings,
     face_box: NormalizedBox = None,
-) -> Tuple[Any, NormalizedBox]:
+) -> tuple[Any, NormalizedBox]:
     """Apply the full geometric + adjustment pipeline to ``frame_bgr``.
 
     This is a convenience wrapper around :func:`apply_geometry` followed by
@@ -181,8 +181,8 @@ def _map_box_to_output(
         out_y1 = y1 * target_h / src_h
     elif framing.startswith("fill"):
         scale = max(target_w / src_w, target_h / src_h)
-        new_w = max(target_w, int(round(src_w * scale)))
-        new_h = max(target_h, int(round(src_h * scale)))
+        new_w = max(target_w, round(src_w * scale))
+        new_h = max(target_h, round(src_h * scale))
         if framing == "fill-left":
             x_off = 0
             y_off = max(0, (new_h - target_h) // 2)
@@ -204,8 +204,8 @@ def _map_box_to_output(
         out_y1 = y1 * scale - y_off
     else:
         scale = min(target_w / src_w, target_h / src_h)
-        new_w = max(1, int(round(src_w * scale)))
-        new_h = max(1, int(round(src_h * scale)))
+        new_w = max(1, round(src_w * scale))
+        new_h = max(1, round(src_h * scale))
         x_off = (target_w - new_w) // 2
         y_off = (target_h - new_h) // 2
         out_x0 = x0 * scale + x_off

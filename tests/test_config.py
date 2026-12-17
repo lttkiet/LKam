@@ -1,4 +1,5 @@
 import unittest
+
 from src.config import StreamSettings
 
 

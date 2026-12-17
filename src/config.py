@@ -85,6 +85,12 @@ class StreamSettings:
     overlay_text: str = ""
     overlay_position: str = "bottom-left"
     overlay_opacity: int = 80
+    overlay_timestamp: bool = False
+    overlay_logo: bool = False
+    overlay_frame_border: bool = False
+    overlay_lower_third: bool = False
+    privacy_blur: bool = False
+    denoise: bool = False
     exposure_mode: str = "hardware_auto"
     exposure_value: int = 50
     balance_mode: str = "hardware_auto"
@@ -161,6 +167,16 @@ class StreamSettings:
             self.overlay_position = patch["overlay_position"]
         if "overlay_opacity" in patch and isinstance(patch["overlay_opacity"], int):
             self.overlay_opacity = max(0, min(100, patch["overlay_opacity"]))
+        for key in (
+            "overlay_timestamp",
+            "overlay_logo",
+            "overlay_frame_border",
+            "overlay_lower_third",
+            "privacy_blur",
+            "denoise",
+        ):
+            if key in patch and isinstance(patch[key], bool):
+                setattr(self, key, patch[key])
         if "exposure_mode" in patch and patch["exposure_mode"] in VALID_FEATURE_MODES:
             self.exposure_mode = patch["exposure_mode"]
         if "exposure_value" in patch and isinstance(patch["exposure_value"], int):

@@ -5,8 +5,7 @@ from __future__ import annotations
 import json
 import socket
 import threading
-import time
-from typing import Callable
+from collections.abc import Callable
 
 try:
     import av  # type: ignore
@@ -256,7 +255,7 @@ class H264Receiver:
         while not self._stop_event.is_set() and self._ctrl_sock is not None:
             try:
                 conn, addr = self._ctrl_sock.accept()
-            except socket.timeout:
+            except TimeoutError:
                 continue
             except OSError:
                 break
@@ -287,7 +286,7 @@ class H264Receiver:
             while not self._stop_event.is_set():
                 try:
                     chunk = conn.recv(4096)
-                except socket.timeout:
+                except TimeoutError:
                     continue
                 if not chunk:
                     break
@@ -327,7 +326,7 @@ class H264Receiver:
         while not self._stop_event.is_set() and self._server_sock is not None:
             try:
                 conn, addr = self._server_sock.accept()
-            except socket.timeout:
+            except TimeoutError:
                 continue
             except OSError:
                 break
@@ -346,7 +345,7 @@ class H264Receiver:
         while not self._stop_event.is_set() and self._bt_sock is not None:
             try:
                 conn, _addr = self._bt_sock.accept()
-            except socket.timeout:
+            except TimeoutError:
                 continue
             except OSError:
                 break

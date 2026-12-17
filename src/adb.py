@@ -63,7 +63,7 @@ def parse_adb_devices(output: str) -> list[AdbDevice]:
     devices: list[AdbDevice] = []
     for raw_line in output.splitlines():
         line = raw_line.strip()
-        if not line or line.startswith("List of devices") or line.startswith("*"):
+        if not line or line.startswith(("List of devices", "*")):
             continue
         parts = line.split()
         if len(parts) < 2:

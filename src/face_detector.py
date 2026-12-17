@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import math
 from functools import lru_cache
 from pathlib import Path
@@ -15,6 +16,15 @@ except ImportError:  # pragma: no cover - handled gracefully at runtime
     np = None
 
 FACE_MODEL_PATH = Path(__file__).resolve().parent / "models" / "scrfd_10g_bnkps.onnx"
+_BACKEND_ERRORS: tuple[type[Exception], ...] = (
+    AttributeError,
+    OSError,
+    RuntimeError,
+    TypeError,
+    ValueError,
+)
+if cv2 is not None and hasattr(cv2, "error"):
+    _BACKEND_ERRORS = (*_BACKEND_ERRORS, cv2.error)
 
 
 @lru_cache(maxsize=1)
@@ -23,14 +33,12 @@ def gpu_face_backend() -> tuple[int, int] | None:
         return None
     cuda = getattr(cv2, "cuda", None)
     if cuda is not None:
-        try:
+        with contextlib.suppress(_BACKEND_ERRORS):
             if cuda.getCudaEnabledDeviceCount() > 0:
                 return (cv2.dnn.DNN_BACKEND_CUDA, cv2.dnn.DNN_TARGET_CUDA)
-        except Exception:
-            pass
     ocl = getattr(cv2, "ocl", None)
     if ocl is not None:
-        try:
+        with contextlib.suppress(_BACKEND_ERRORS):
             if ocl.haveOpenCL():
                 device = ocl.Device.getDefault()
                 gpu_type = getattr(ocl, "Device_TYPE_GPU", 4)
@@ -40,8 +48,6 @@ def gpu_face_backend() -> tuple[int, int] | None:
                         cv2.dnn.DNN_BACKEND_OPENCV,
                         cv2.dnn.DNN_TARGET_OPENCL,
                     )
-        except Exception:
-            pass
     return None
 
 
@@ -93,7 +99,7 @@ class ScrfdFaceDetector:
         size = float(self.INPUT_SIZE)
         for score_output, bbox_output in zip(score_outputs, bbox_outputs):
             anchor_count = score_output.shape[0]
-            feat = int(round(math.sqrt(anchor_count / self.NUM_ANCHORS)))
+            feat = round(math.sqrt(anchor_count / self.NUM_ANCHORS))
             if feat <= 0:
                 continue
             stride = size / feat
@@ -156,10 +162,10 @@ class ScrfdFaceDetector:
         ratio = float(height) / float(width)
         if ratio > 1.0:
             new_h = size
-            new_w = max(1, int(round(size / ratio)))
+            new_w = max(1, round(size / ratio))
         else:
             new_w = size
-            new_h = max(1, int(round(size * ratio)))
+            new_h = max(1, round(size * ratio))
         det_scale = float(new_h) / float(height)
         resized = cv2.resize(frame_bgr, (new_w, new_h), interpolation=cv2.INTER_AREA)
         canvas = np.zeros((size, size, 3), dtype=np.uint8)

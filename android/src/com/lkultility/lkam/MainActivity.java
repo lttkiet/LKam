@@ -117,9 +117,8 @@ public class MainActivity extends Activity {
     private LinearLayout permissionView;
     private LinearLayout permissionDeniedView;
     private boolean cameraPermissionDenied = false;
-    private boolean screenOnlyMode = false;
     private boolean pairedLinked = false;
-    private FrameLayout audioRouteOverlay;
+    private String linkedDesktopName = "";
     private FrameLayout pairingOverlay;
     private LinearLayout pairingSheet;
     private TextView pairTitleView;
@@ -132,7 +131,7 @@ public class MainActivity extends Activity {
     private TextView pairHelperView;
     private final TextView[] pairBoxes = new TextView[6];
     private EditText pairHiddenInput;
-    private String pairTargetName = "Studio Mac mini";
+    private String pairTargetName = "Desktop";
     private String pairTargetIp = "";
     private int pairState = 0;
     private int pairErrorAttempts = 2;
@@ -149,11 +148,8 @@ public class MainActivity extends Activity {
     private TextView ctaSubtitleText;
     private TextView noteTitleText;
     private TextView noteBodyText;
-    private final List<LinearLayout> audioOptions = new ArrayList<>();
-    private final List<TextView> audioChecks = new ArrayList<>();
-    private int selectedAudioIndex = 0;
-    private ToggleView audioMicSwitch;
-    private ToggleView audioMixSwitch;
+    private final java.util.Map<String, TextView> switchSubtitles = new java.util.HashMap<>();
+    private final java.util.Map<String, ToggleView> switchViews = new java.util.HashMap<>();
     private LinearLayout readyQuickContainer;
     private View noteCardView;
     private LinearLayout liveQuickContainer;
@@ -173,11 +169,15 @@ public class MainActivity extends Activity {
     private TextView liveSessionResolution;
     private TextView liveSessionBattery;
     private TextView dimTimerText;
+    private TextView dimStatusPill;
+    private TextView dimTitleText;
+    private TextView dimBodyText;
     private TextView dimBatteryText;
     private TextView dimTransportText;
     private TextView dimDroppedText;
     private TextView dimInputsText;
     private LinearLayout wifiListContainer;
+    private TextView deviceScanTitle;
     private TextView deviceScanSubtitle;
     private final List<String[]> wifiNetworks = new ArrayList<>();
     private final List<IconView> tabIcons = new ArrayList<>();
@@ -186,10 +186,10 @@ public class MainActivity extends Activity {
     private int currentTab = 0;
     private boolean controlConnected = false;
     private boolean cameraEnabled = true;
-    private boolean micEnabled = false;
+    private int selectedQuality = 1;
     private volatile double liveBitrateMbps = 0.0;
-    private volatile double liveFps = 0.0;
     private volatile long liveDroppedFrames = 0;
+    private volatile long liveTotalFrames = 0;
     private volatile long streamStartedAt = 0;
     private volatile String lastStatusText = "Ready";
     private volatile String lastStatusColor = "#98A2B3";
@@ -271,7 +271,7 @@ public class MainActivity extends Activity {
         if (requestCode == REQ_CAMERA) {
             if (granted) {
                 cameraPermissionDenied = false;
-                screenOnlyMode = false;
+                cameraEnabled = true;
                 if (textureView.isAvailable()) {
                     openCameraPreviewOnly();
                 }
@@ -281,6 +281,7 @@ public class MainActivity extends Activity {
                 sendCameraCapabilities();
             } else {
                 desiredStreaming = false;
+                cameraEnabled = false;
                 cameraPermissionDenied = true;
                 setUiStatus("Camera permission denied", "#EF4444");
             }
@@ -431,7 +432,6 @@ public class MainActivity extends Activity {
 
         // Dimmed / screen-off overlay
         buildDimmedOverlay();
-        buildAudioRouteOverlay();
         buildWifiPairingOverlay();
 
         FrameLayout container = new FrameLayout(this);
@@ -439,8 +439,6 @@ public class MainActivity extends Activity {
         container.addView(rootLayout, new FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         container.addView(screenOffOverlay, new FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
-        container.addView(audioRouteOverlay, new FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         container.addView(pairingOverlay, new FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
@@ -451,25 +449,23 @@ public class MainActivity extends Activity {
         if (uiState != null) {
             if ("pairing".equals(uiState)) {
                 switchTab(1);
-                showWifiPairing("Studio Mac mini");
+                showWifiPairing("Desktop");
                 setPairingInput("482");
             } else if ("pairing_expired".equals(uiState)) {
                 switchTab(1);
-                showWifiPairing("Studio Mac mini");
+                showWifiPairing("Desktop");
                 setPairingInput("482");
                 setWifiPairingState("expired");
             } else if ("pairing_incorrect".equals(uiState)) {
                 switchTab(1);
-                showWifiPairing("Studio Mac mini");
+                showWifiPairing("Desktop");
                 setPairingInput("482913");
                 setWifiPairingState("incorrect");
-            } else if ("audio_route".equals(uiState)) {
-                showAudioRoute();
             } else if ("permission_denied".equals(uiState)) {
                 cameraPermissionDenied = true;
                 refreshUiState();
             } else if ("wifi_linked".equals(uiState)) {
-                applyLinkedDesktop("Studio Mac mini", true);
+                applyLinkedDesktop("Desktop", true);
             } else if ("dimmed".equals(uiState)) {
                 setScreenOff(true);
             } else if ("sharing".equals(uiState)) {
@@ -535,7 +531,7 @@ public class MainActivity extends Activity {
         hero.setClipToOutline(true);
         hero.setBackground(roundedBg("#10131a", 16f, "#262c3a", 1f));
         hero.setLayoutParams(new LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, dp(260)));
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(196)));
         textureView = new TextureView(this);
         textureView.setOnClickListener(v -> {
             if (!hasCameraPermission()) requestCameraPermission();
@@ -554,8 +550,8 @@ public class MainActivity extends Activity {
         pcRow.addView(new IconView(this, "monitor", dp(26), "#4fe3c1"));
         LinearLayout pcText = vertical();
         pcText.setPadding(dp(10), 0, 0, 0);
-        readyTitleText = tv("Studio A", 16f, "#f4f7fb", true);
-        readySubtitleText = tv("Desktop host  ·  this network", 10f, "#aab4c4", false);
+        readyTitleText = tv("No desktop linked", 16f, "#f4f7fb", true);
+        readySubtitleText = tv("Open LKam on your desktop to connect", 10f, "#aab4c4", false);
         pcText.addView(readyTitleText);
         pcText.addView(readySubtitleText);
         pcRow.addView(pcText, lp(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
@@ -564,14 +560,14 @@ public class MainActivity extends Activity {
         LinearLayout statsRow = horizontal();
         statsRow.setPadding(0, dp(10), 0, dp(10));
         LinearLayout statLeft = vertical();
-        readyTransportKey = tv("USB", 9f, "#4fe3c1", true);
-        readyTransportVal = tv("0.6 ms", 9f, "#aab4c4", false);
+        readyTransportKey = tv("Transport", 9f, "#4fe3c1", true);
+        readyTransportVal = tv("Not connected", 9f, "#aab4c4", false);
         statLeft.addView(readyTransportKey);
         statLeft.addView(readyTransportVal);
         statsRow.addView(statLeft, lp(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         LinearLayout statRight = vertical();
-        readyResKey = tv("1080p30", 9f, "#4fe3c1", true);
-        readyBitrateVal = tv("4.8 Mbps", 9f, "#aab4c4", false);
+        readyResKey = tv("1920 × 1080", 9f, "#4fe3c1", true);
+        readyBitrateVal = tv("Not streaming", 9f, "#aab4c4", false);
         statRight.addView(readyResKey);
         statRight.addView(readyBitrateVal);
         statsRow.addView(statRight, lp(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
@@ -611,7 +607,7 @@ public class MainActivity extends Activity {
         liveOverlayContent.addView(liveTop);
         View spacer = new View(this);
         liveOverlayContent.addView(spacer, lp(1, 0, 1f));
-        liveSourceText = tv("Screen  ·  1080 × 2400", 10f, "#f4f7fb", true);
+        liveSourceText = tv("Camera  ·  -- × --", 10f, "#f4f7fb", true);
         liveOverlayContent.addView(liveSourceText);
         hero.addView(liveOverlayContent, new FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
@@ -628,9 +624,9 @@ public class MainActivity extends Activity {
         kpiLp.topMargin = dp(12);
         liveKpiRow.setLayoutParams(kpiLp);
         liveBitrateValue = addKpiCell(liveKpiRow, "0.0", "Mbps");
-        liveLatencyValue = addKpiCell(liveKpiRow, "0", "ms");
+        liveLatencyValue = addKpiCell(liveKpiRow, "--", "Latency");
         liveDropValue = addKpiCell(liveKpiRow, "0.0", "% drop");
-        liveTempValue = addKpiCell(liveKpiRow, "--", "°C");
+        liveTempValue = addKpiCell(liveKpiRow, "--", "Temp");
         shareContent.addView(liveKpiRow);
 
         // Start sharing CTA
@@ -649,7 +645,7 @@ public class MainActivity extends Activity {
         LinearLayout ctaText = vertical();
         ctaText.setPadding(dp(12), 0, 0, 0);
         ctaText.addView(tv("Start sharing", 16f, "#080a0f", true));
-        ctaSubtitleText = tv("Screen and camera to Studio A", 9f, "#0b4a40", false);
+        ctaSubtitleText = tv("Camera to desktop", 9f, "#0b4a40", false);
         ctaText.addView(ctaSubtitleText);
         ctaShare.addView(ctaText, lp(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         LinearLayout.LayoutParams ctaLp = new LinearLayout.LayoutParams(
@@ -666,7 +662,7 @@ public class MainActivity extends Activity {
         shareContent.addView(quickLabel, qLp);
 
         readyQuickContainer = vertical();
-        readyQuickContainer.addView(makeSwitchRow("camera", "Camera", "On  ·  real camera", true,
+        readyQuickContainer.addView(makeSwitchRow("camera", "Camera", "On  ·  camera", true,
             checked -> {
                 cameraEnabled = checked;
                 if (checked) {
@@ -676,15 +672,11 @@ public class MainActivity extends Activity {
                     stopStreaming();
                 }
                 updateDimInputs();
+                refreshUiState();
             }));
         LinearLayout.LayoutParams rowGap = new LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         rowGap.topMargin = dp(8);
-        readyQuickContainer.addView(makeSwitchRow("mic", "Microphone", "Off", false,
-            checked -> {
-                micEnabled = checked;
-                updateDimInputs();
-            }), rowGap);
         readyQuickContainer.addView(makeSwitchRow("moon", "Dimmed", "Off", false,
             checked -> setScreenOff(checked)), rowGap);
         shareContent.addView(readyQuickContainer);
@@ -696,8 +688,8 @@ public class MainActivity extends Activity {
         noteCard.addView(new IconView(this, "info", dp(16), "#aab4c4"));
         LinearLayout noteText = vertical();
         noteText.setPadding(dp(10), 0, 0, 0);
-        noteTitleText = tv("Studio A publishes a virtual camera", 10f, "#f4f7fb", true);
-        noteBodyText = tv("Pick LKam in Zoom or Meet to use this feed.", 9f, "#aab4c4", false);
+        noteTitleText = tv("No desktop connected", 10f, "#f4f7fb", true);
+        noteBodyText = tv("Open LKam on your desktop and link it here.", 9f, "#aab4c4", false);
         noteText.addView(noteTitleText);
         noteText.addView(noteBodyText);
         noteCard.addView(noteText, lp(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
@@ -715,7 +707,6 @@ public class MainActivity extends Activity {
         lqLp.topMargin = dp(12);
         liveQuickContainer.setLayoutParams(lqLp);
         liveQuickContainer.addView(makeActionTile("flip", "Flip camera", v -> flipCamera()));
-        liveQuickContainer.addView(makeActionTile("mic", "Mute mic", v -> showAudioRoute()));
         liveQuickContainer.addView(makeActionTile("moon", "Dimmed", v -> setScreenOff(true)));
         shareContent.addView(liveQuickContainer);
 
@@ -735,21 +726,21 @@ public class MainActivity extends Activity {
             LinearLayout.LayoutParams.MATCH_PARENT, dp(52));
         stopLp.topMargin = dp(10);
         liveSessionContainer.addView(stopSharing, stopLp);
-        TextView liveNote = tv("Live to Studio A  ·  not recorded on phone", 9f, "#aab4c4", false);
+        TextView liveNote = tv("Live to desktop  ·  not recorded on phone", 9f, "#aab4c4", false);
         LinearLayout.LayoutParams liveNoteLp = new LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         liveNoteLp.topMargin = dp(10);
         liveSessionContainer.addView(liveNote, liveNoteLp);
-        TextView liveSessionTitle = tv("LIVE SESSION  ·  DESKTOP RECORDS ONLY", 9f, "#aab4c4", true);
+        TextView liveSessionTitle = tv("LIVE SESSION", 9f, "#aab4c4", true);
         liveSessionTitle.setLetterSpacing(0.06f);
         LinearLayout.LayoutParams lsLp = new LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         lsLp.topMargin = dp(14);
         lsLp.bottomMargin = dp(4);
         liveSessionContainer.addView(liveSessionTitle, lsLp);
-        liveSessionTransport = addSessionRow(liveSessionContainer, "Transport", "USB 3.2");
-        liveSessionResolution = addSessionRow(liveSessionContainer, "Resolution", "1440 × 1080");
-        liveSessionBattery = addSessionRow(liveSessionContainer, "Battery", "82%  ·  4 h left");
+        liveSessionTransport = addSessionRow(liveSessionContainer, "Transport", "--");
+        liveSessionResolution = addSessionRow(liveSessionContainer, "Resolution", "--");
+        liveSessionBattery = addSessionRow(liveSessionContainer, "Battery", "--");
         shareContent.addView(liveSessionContainer);
 
         buildPermissionView();
@@ -759,7 +750,7 @@ public class MainActivity extends Activity {
 
     private void selectQuality(int index) {
         if (qualityTabs == null) return;
-        String[] labels = {"720p", "1080p", "Auto"};
+        selectedQuality = index;
         for (int i = 0; i < qualityTabs.length; i++) {
             boolean selected = i == index;
             qualityTabs[i].setTextColor(col(selected ? "#f4f7fb" : "#aab4c4"));
@@ -767,13 +758,121 @@ public class MainActivity extends Activity {
                 ? roundedBg("#10131a", 7f)
                 : null);
         }
+        int targetW;
+        int targetH;
         if (index == 0) {
-            desiredWidth = 1280;
-            desiredHeight = 720;
+            targetW = 1280;
+            targetH = 720;
         } else if (index == 1) {
-            desiredWidth = 1440;
-            desiredHeight = 1080;
+            targetW = 1920;
+            targetH = 1080;
+        } else {
+            if (transportMode == MODE_BT) {
+                targetW = 640;
+                targetH = 360;
+            } else if (transportMode == MODE_WIFI) {
+                targetW = 1280;
+                targetH = 720;
+            } else {
+                targetW = 1920;
+                targetH = 1080;
+            }
         }
+        boolean changed = targetW != desiredWidth || targetH != desiredHeight;
+        desiredWidth = targetW;
+        desiredHeight = targetH;
+        if (changed && hasCameraPermission() && bgHandler != null) {
+            final boolean wasStreaming = streaming.get();
+            bgHandler.post(() -> {
+                if (wasStreaming) {
+                    switchingCamera = true;
+                    stopStreaming();
+                }
+                openCameraPreviewOnly();
+                if (wasStreaming) {
+                    switchingCamera = false;
+                    startStreaming();
+                }
+            });
+        }
+        refreshReadyState();
+    }
+
+    private void refreshReadyState() {
+        if (sharePage == null) return;
+        runOnUiThread(() -> {
+            boolean linked = controlConnected || pairedLinked;
+            String desktop = linkedDesktopName.isEmpty() ? "Desktop host" : linkedDesktopName;
+            if (readyTitleText != null) {
+                readyTitleText.setText(linked ? desktop : "No desktop linked");
+            }
+            if (readySubtitleText != null) {
+                readySubtitleText.setText(linked
+                    ? (pairedLinked ? "Paired over Wi-Fi  ·  not sharing yet" : "Connected  ·  not sharing yet")
+                    : "Open LKam on your desktop to connect");
+            }
+            if (readyTransportKey != null) {
+                readyTransportKey.setText("Transport");
+            }
+            if (readyTransportVal != null) {
+                readyTransportVal.setText(linked ? transportLabel() : "Not connected");
+            }
+            if (readyResKey != null) {
+                readyResKey.setText(desiredWidth + " × " + desiredHeight);
+            }
+            if (readyBitrateVal != null) {
+                readyBitrateVal.setText(linked ? "Not streaming" : targetFps + " fps target");
+            }
+            if (ctaSubtitleText != null) {
+                ctaSubtitleText.setText("Camera to " + (linked ? desktop : "desktop"));
+            }
+            if (noteTitleText != null) {
+                noteTitleText.setText(linked
+                    ? "Desktop publishes a virtual camera"
+                    : "No desktop connected");
+            }
+            if (noteBodyText != null) {
+                noteBodyText.setText(linked
+                    ? "Pick LKam in Zoom or Meet to use this feed."
+                    : "Open LKam on your desktop and link it here.");
+            }
+            boolean permissionGranted = hasCameraPermission();
+            TextView camSub = switchSubtitles.get("Camera");
+            ToggleView camToggle = switchViews.get("Camera");
+            boolean cameraOn = cameraEnabled && permissionGranted;
+            if (camToggle != null) camToggle.setChecked(cameraOn);
+            if (camSub != null) {
+                if (!cameraEnabled) {
+                    camSub.setText("Off");
+                } else if (!permissionGranted) {
+                    camSub.setText("Off  ·  permission needed");
+                } else {
+                    camSub.setText("On  ·  camera");
+                }
+            }
+        });
+    }
+
+    private void refreshQualityForTransport() {
+        if (selectedQuality == 2) {
+            if (transportMode == MODE_BT) {
+                desiredWidth = 640;
+                desiredHeight = 360;
+            } else if (transportMode == MODE_WIFI) {
+                desiredWidth = 1280;
+                desiredHeight = 720;
+            } else {
+                desiredWidth = 1920;
+                desiredHeight = 1080;
+            }
+        }
+        refreshReadyState();
+    }
+
+    private String transportLabel() {
+        if (transportMode == MODE_WIFI) return "Wi-Fi";
+        if (transportMode == MODE_BT) return "Bluetooth";
+        return "USB";
     }
 
     private TextView addKpiCell(LinearLayout parent, String value, String label) {
@@ -796,15 +895,15 @@ public class MainActivity extends Activity {
         txt.setPadding(dp(12), 0, 0, 0);
         txt.addView(tv(title, 12f, "#f4f7fb", true));
         TextView sub = tv(subtitle, 9f, "#aab4c4", false);
+        switchSubtitles.put(title, sub);
         txt.addView(sub);
         row.addView(txt, lp(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         ToggleView sw = new ToggleView(this, checked);
+        switchViews.put(title, sw);
         sw.setOnCheckedChangeListener((view, isChecked) -> {
             listener.onChanged(isChecked);
             if (title.equals("Dimmed")) {
                 sub.setText(isChecked ? "On — tap anywhere to brighten" : "Off");
-            } else if (title.equals("Microphone")) {
-                sub.setText(isChecked ? "On  ·  phone mic" : "Off");
             }
         });
         row.setOnClickListener(v -> sw.performClick());
@@ -843,36 +942,11 @@ public class MainActivity extends Activity {
 
     private void buildPermissionView() {
         permissionView.setPadding(0, dp(18), 0, dp(18));
-        LinearLayout offCard = vertical();
-        offCard.setBackground(roundedBg("#10131a", 14f, "#262c3a", 1f));
-        offCard.setPadding(dp(18), dp(16), dp(18), dp(16));
-        offCard.addView(new IconView(this, "camera", dp(22), "#aab4c4"));
-        TextView offTitle = tv("Camera is off", 14f, "#f4f7fb", true);
-        offTitle.setPadding(0, dp(10), 0, 0);
-        offCard.addView(offTitle);
-        TextView offBody = tv("Android has not granted camera access yet, so only the screen can be shared.", 10f, "#aab4c4", false);
-        offBody.setPadding(0, dp(4), 0, 0);
-        offCard.addView(offBody);
-        TextView allowCam = tv("Allow camera", 11f, "#080a0f", true);
-        allowCam.setGravity(Gravity.CENTER);
-        allowCam.setBackground(roundedBg("#4fe3c1", 10f));
-        allowCam.setPadding(dp(16), dp(10), dp(16), dp(10));
-        allowCam.setClickable(true);
-        allowCam.setOnClickListener(v -> requestCameraPermission());
-        LinearLayout.LayoutParams acLp = new LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        acLp.topMargin = dp(14);
-        offCard.addView(allowCam, acLp);
-        offCard.addView(tv("Manage this later in system settings.", 9f, "#6b7688", false));
-        permissionView.addView(offCard);
-
         LinearLayout permCard = vertical();
         permCard.setBackground(roundedBg("#10131a", 14f, "#262c3a", 1f));
         permCard.setPadding(dp(18), dp(18), dp(18), dp(16));
-        LinearLayout.LayoutParams pcLp = new LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        pcLp.topMargin = dp(14);
-        permissionView.addView(permCard, pcLp);
+        permissionView.addView(permCard, lp(LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT));
         LinearLayout iconRow = horizontal();
         LinearLayout ring = horizontal();
         ring.setGravity(Gravity.CENTER);
@@ -884,7 +958,7 @@ public class MainActivity extends Activity {
         TextView pTitle = tv("Allow LKam to take pictures?", 14f, "#f4f7fb", true);
         pTitle.setPadding(0, dp(14), 0, 0);
         permCard.addView(pTitle);
-        TextView pBody = tv("LKam uses the camera to send a live feed to Studio A.\nNothing is recorded on your phone.", 10f, "#aab4c4", false);
+        TextView pBody = tv("LKam uses the camera to send a live feed to your desktop.\nNothing is recorded on your phone.", 10f, "#aab4c4", false);
         pBody.setPadding(0, dp(8), 0, dp(12));
         permCard.addView(pBody);
         permCard.addView(dividerLine());
@@ -904,6 +978,7 @@ public class MainActivity extends Activity {
         notNow.setClickable(true);
         notNow.setOnClickListener(v -> {
             cameraPermissionDenied = true;
+            cameraEnabled = false;
             setUiStatus("Camera permission denied", "#EF4444");
             refreshUiState();
         });
@@ -920,7 +995,7 @@ public class MainActivity extends Activity {
         TextView title = tv("Camera permission denied", 14f, "#f4f7fb", true);
         title.setPadding(0, dp(12), 0, 0);
         card.addView(title);
-        TextView body = tv("Android denied camera access. Allow it in system settings to share your camera, or continue with screen only.", 10f, "#aab4c4", false);
+        TextView body = tv("Android denied camera access. Allow it in system settings to share your camera.", 10f, "#aab4c4", false);
         body.setPadding(0, dp(6), 0, dp(14));
         card.addView(body);
         TextView openSettings = tv("Open settings", 12f, "#080a0f", true);
@@ -934,32 +1009,10 @@ public class MainActivity extends Activity {
             startActivity(intent);
         });
         card.addView(openSettings, lp(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
-        TextView screenOnly = tv("Share screen only", 12f, "#f4f7fb", true);
-        screenOnly.setGravity(Gravity.CENTER);
-        screenOnly.setBackground(roundedBg("#161a23", 10f, "#374052", 1f));
-        screenOnly.setPadding(0, dp(13), 0, dp(13));
-        screenOnly.setClickable(true);
-        screenOnly.setOnClickListener(v -> {
-            screenOnlyMode = true;
-            cameraEnabled = false;
-            updateDimInputs();
-            refreshUiState();
-        });
-        LinearLayout.LayoutParams soLp = new LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        soLp.topMargin = dp(10);
-        card.addView(screenOnly, soLp);
         TextView foot = tv("You can enable the camera later in Settings → Apps → LKam.", 9f, "#6b7688", false);
         foot.setPadding(0, dp(12), 0, 0);
         card.addView(foot);
         view.addView(card);
-        TextView note = tv("Screen-only sessions still work: Studio A receives your screen and nothing from the camera or mic.", 10f, "#aab4c4", false);
-        LinearLayout.LayoutParams nLp = new LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        nLp.topMargin = dp(14);
-        nLp.leftMargin = dp(4);
-        nLp.rightMargin = dp(4);
-        view.addView(note, nLp);
         return view;
     }
 
@@ -990,11 +1043,12 @@ public class MainActivity extends Activity {
         scanCard.addView(scanRing);
         LinearLayout scanText = vertical();
         scanText.setPadding(dp(12), 0, 0, 0);
-        scanText.addView(tv("Scanning this network", 12f, "#f4f7fb", true));
+        deviceScanTitle = tv("Scan for desktops", 12f, "#f4f7fb", true);
+        scanText.addView(deviceScanTitle);
         deviceScanSubtitle = tv("Tap to scan for desktops  ·  same subnet", 9f, "#aab4c4", false);
         scanText.addView(deviceScanSubtitle);
         scanCard.addView(scanText, lp(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        scanCard.addView(tv("● ● ○", 10f, "#4fe3c1", true));
+        scanCard.addView(tv("SCAN", 9f, "#4fe3c1", true));
         devicesPage.addView(scanCard, lp(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
         TextView onNet = tv("ON THIS NETWORK", 9f, "#aab4c4", true);
@@ -1033,7 +1087,7 @@ public class MainActivity extends Activity {
         LinearLayout tipText = vertical();
         tipText.setPadding(dp(10), 0, 0, 0);
         tipText.addView(tv("USB is faster", 11f, "#f4f7fb", true));
-        tipText.addView(tv("Use a cable for 1080p30. Wi-Fi is capped at 720p to keep latency under 80 ms.", 9f, "#aab4c4", false));
+        tipText.addView(tv("Use a cable for 1080p30. Wi-Fi defaults to 720p when paired.", 9f, "#aab4c4", false));
         tip.addView(tipText, lp(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         LinearLayout.LayoutParams tipLp = new LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
@@ -1055,7 +1109,7 @@ public class MainActivity extends Activity {
         usbLp.topMargin = dp(12);
         devicesPage.addView(usbRow, usbLp);
 
-        TextView footer = tv("Discovery uses mDNS on your local network. Nothing leaves it.", 9f, "#6b7688", false);
+        TextView footer = tv("Discovery uses UDP broadcast on port 9002. Nothing leaves your local network.", 9f, "#6b7688", false);
         footer.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams fLp = new LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
@@ -1146,7 +1200,7 @@ public class MainActivity extends Activity {
         techText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f);
         techText.setTextColor(col("#aab4c4"));
         techText.setPadding(0, dp(8), 0, 0);
-        techText.setText("Transport: TCP (127.0.0.1:9000)\nEncoder  : video/avc | Idle\nWaiting for a stream...");
+        techText.setText("Transport: not connected\nEncoder  : video/avc | Idle\nWaiting for a stream...");
         sessionCard.addView(techText);
         detailsPage.addView(sessionCard, scLp);
 
@@ -1158,7 +1212,7 @@ public class MainActivity extends Activity {
         abLp.topMargin = dp(12);
         aboutCard.addView(makeDetailRow("Version", "1.0"));
         aboutCard.addView(dividerLine());
-        aboutCard.addView(makeDetailRow("Protocol", "Annex-B H.264 over TCP"));
+        aboutCard.addView(makeDetailRow("Protocol", "Annex-B H.264 over TCP / Bluetooth RFCOMM"));
         aboutCard.addView(dividerLine());
         aboutCard.addView(makeDetailRow("Transports", "USB / Wi-Fi / Bluetooth"));
         aboutCard.addView(dividerLine());
@@ -1172,144 +1226,6 @@ public class MainActivity extends Activity {
         row.addView(tv(key, 10f, "#aab4c4", false), lp(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         row.addView(tv(value, 10f, "#f4f7fb", true));
         return row;
-    }
-
-    private void buildAudioRouteOverlay() {
-        FrameLayout overlay = new FrameLayout(this);
-        overlay.setBackgroundColor(col("#cc05070b"));
-        overlay.setClickable(true);
-        overlay.setOnClickListener(v -> overlay.setVisibility(View.GONE));
-        overlay.setVisibility(View.GONE);
-
-        LinearLayout sheet = vertical();
-        sheet.setBackground(roundedBg("#10131a", 20f, "#262c3a", 1f));
-        sheet.setPadding(dp(20), dp(10), dp(20), dp(22));
-        sheet.setClickable(true);
-        sheet.setOnClickListener(v -> {});
-        FrameLayout.LayoutParams sheetLp = new FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM);
-        overlay.addView(sheet, sheetLp);
-
-        View handle = new View(this);
-        handle.setBackground(roundedBg("#374052", 2f));
-        LinearLayout.LayoutParams hLp = new LinearLayout.LayoutParams(dp(36), dp(4));
-        hLp.gravity = Gravity.CENTER_HORIZONTAL;
-        hLp.bottomMargin = dp(10);
-        sheet.addView(handle, hLp);
-
-        LinearLayout top = horizontal();
-        top.addView(new IconView(this, "chevronLeft", dp(18), "#f4f7fb"));
-        TextView routeHeader = tv("Audio route", 12f, "#f4f7fb", true);
-        routeHeader.setPadding(dp(8), 0, 0, 0);
-        top.addView(routeHeader);
-        sheet.addView(top);
-
-        TextView title = tv("Where should sound go?", 20f, "#f4f7fb", true);
-        title.setPadding(0, dp(12), 0, 0);
-        sheet.addView(title);
-        TextView subtitle = tv("Phone audio is captured with the screen. Pick an output.", 10f, "#aab4c4", false);
-        subtitle.setPadding(0, dp(4), 0, dp(12));
-        sheet.addView(subtitle);
-
-        audioOptions.clear();
-        audioChecks.clear();
-        addAudioOption(sheet, "phone", "This phone", "Speaker  ·  built-in");
-        addAudioOption(sheet, "bluetooth", "Pixel Buds Pro", "Bluetooth  ·  84%");
-        addAudioOption(sheet, "monitor", "Studio monitors", "USB-C  ·  class compliant");
-        selectAudioOutput(0);
-        sheet.addView(dividerLine());
-        TextView inputLabel = tv("INPUT", 9f, "#aab4c4", true);
-        inputLabel.setLetterSpacing(0.08f);
-        inputLabel.setPadding(0, dp(12), 0, dp(8));
-        sheet.addView(inputLabel);
-
-        LinearLayout micRow = horizontal();
-        micRow.setPadding(0, dp(8), 0, dp(8));
-        micRow.addView(new IconView(this, "mic", dp(18), "#aab4c4"));
-        LinearLayout micText = vertical();
-        micText.setPadding(dp(10), 0, 0, 0);
-        micText.addView(tv("Microphone", 11f, "#f4f7fb", true));
-        micText.addView(tv("Buds Pro mic  ·  -18 dB", 9f, "#aab4c4", false));
-        micRow.addView(micText, lp(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        audioMicSwitch = new ToggleView(this, false);
-        micRow.addView(audioMicSwitch);
-        sheet.addView(micRow);
-
-        LinearLayout mixRow = horizontal();
-        mixRow.setPadding(0, dp(8), 0, dp(8));
-        mixRow.addView(new IconView(this, "video", dp(18), "#aab4c4"));
-        LinearLayout mixText = vertical();
-        mixText.setPadding(dp(10), 0, 0, 0);
-        mixText.addView(tv("Mix with phone audio", 11f, "#f4f7fb", true));
-        mixText.addView(tv("Combine both sources", 9f, "#aab4c4", false));
-        mixRow.addView(mixText, lp(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        audioMixSwitch = new ToggleView(this, true);
-        mixRow.addView(audioMixSwitch);
-        sheet.addView(mixRow);
-
-        TextView useRoute = tv("Use this route", 12f, "#080a0f", true);
-        useRoute.setGravity(Gravity.CENTER);
-        useRoute.setBackground(roundedBg("#4fe3c1", 10f));
-        useRoute.setPadding(0, dp(13), 0, dp(13));
-        useRoute.setClickable(true);
-        useRoute.setOnClickListener(v -> {
-            micEnabled = audioMicSwitch != null && audioMicSwitch.checked;
-            updateDimInputs();
-            overlay.setVisibility(View.GONE);
-        });
-        LinearLayout.LayoutParams uLp = new LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        uLp.topMargin = dp(12);
-        sheet.addView(useRoute, uLp);
-        audioRouteOverlay = overlay;
-    }
-
-    private void addAudioOption(LinearLayout parent, String iconName, String title, String subtitle) {
-        final int index = audioOptions.size();
-        LinearLayout row = horizontal();
-        row.setPadding(dp(12), dp(10), dp(12), dp(10));
-        row.setClickable(true);
-        row.setOnClickListener(v -> selectAudioOutput(index));
-        row.addView(new IconView(this, iconName, dp(20), "#4fe3c1"));
-        LinearLayout txt = vertical();
-        txt.setPadding(dp(10), 0, 0, 0);
-        txt.addView(tv(title, 11f, "#f4f7fb", true));
-        txt.addView(tv(subtitle, 9f, "#aab4c4", false));
-        row.addView(txt, lp(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        TextView check = tv("✓", 14f, "#4fe3c1", true);
-        row.addView(check);
-        LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        rLp.bottomMargin = dp(8);
-        parent.addView(row, rLp);
-        audioOptions.add(row);
-        audioChecks.add(check);
-    }
-
-    private void selectAudioOutput(int index) {
-        selectedAudioIndex = index;
-        for (int i = 0; i < audioOptions.size(); i++) {
-            boolean selected = i == index;
-            audioOptions.get(i).setBackground(selected
-                ? roundedBg("#0f2a27", 11f, "#4fe3c1", 1f)
-                : roundedBg("#161a23", 11f, "#262c3a", 1f));
-            audioChecks.get(i).setText(selected ? "✓" : "○");
-            audioChecks.get(i).setTextColor(col(selected ? "#080a0f" : "#aab4c4"));
-            if (selected) {
-                audioChecks.get(i).setBackground(roundedBg("#4fe3c1", 10f));
-                audioChecks.get(i).setGravity(Gravity.CENTER);
-                audioChecks.get(i).setWidth(dp(20));
-            } else {
-                audioChecks.get(i).setBackground(null);
-            }
-        }
-    }
-
-    private void showAudioRoute() {
-        if (audioRouteOverlay != null) {
-            audioRouteOverlay.setVisibility(View.VISIBLE);
-            audioRouteOverlay.bringToFront();
-        }
     }
 
     private void buildWifiPairingOverlay() {
@@ -1339,7 +1255,7 @@ public class MainActivity extends Activity {
         IconView close = new IconView(this, "close", dp(18), "#f4f7fb");
         close.setOnClickListener(v -> hideWifiPairing());
         closeRow.addView(close);
-        pairTitleView = tv("Pair with Studio Mac mini", 18f, "#f4f7fb", true);
+        pairTitleView = tv("Pair with Desktop", 18f, "#f4f7fb", true);
         pairTitleView.setPadding(dp(10), 0, 0, 0);
         closeRow.addView(pairTitleView);
         sheet.addView(closeRow);
@@ -1554,18 +1470,67 @@ public class MainActivity extends Activity {
             return;
         }
         if (enteredPairCode.length() < 6) return;
-        if ("482916".equals(enteredPairCode)) {
-            String ip = pairTargetIp;
-            hideWifiPairing();
-            applyLinkedDesktop(pairTargetName, true);
-            if (!ip.isEmpty()) {
-                hostInput.setText(ip);
-                restartControlClient();
-            }
-        } else {
+        final String code = enteredPairCode;
+        final String ip = pairTargetIp;
+        if (ip == null || ip.isEmpty()) {
             pairErrorAttempts = Math.max(0, pairErrorAttempts - 1);
-            setWifiPairingState("incorrect");
+            if (pairErrorAttempts <= 0) {
+                setWifiPairingState("expired");
+            } else {
+                setWifiPairingState("incorrect");
+                pairNoteView.setText("Scan for the desktop first, then enter its code.");
+            }
+            return;
         }
+        pairPrimaryButton.setClickable(false);
+        pairNoteView.setText("Checking code with desktop...");
+        pairNoteView.setTextColor(col("#aab4c4"));
+        new Thread(() -> {
+            boolean accepted = false;
+            String result = "unreachable";
+            try (DatagramSocket ds = new DatagramSocket()) {
+                ds.setSoTimeout(2500);
+                byte[] query = ("LKAM_PAIR:" + code).getBytes("UTF-8");
+                ds.send(new DatagramPacket(query, query.length,
+                    InetAddress.getByName(ip), DISCOVERY_PORT));
+                byte[] buf = new byte[128];
+                DatagramPacket pkt = new DatagramPacket(buf, buf.length);
+                ds.receive(pkt);
+                String reply = new String(pkt.getData(), 0, pkt.getLength(), "UTF-8");
+                if ("LKAM_PAIR_OK".equals(reply)) {
+                    accepted = true;
+                    result = "ok";
+                } else if (reply.contains("expired")) {
+                    result = "expired";
+                } else {
+                    result = "incorrect";
+                }
+            } catch (Exception ignored) {}
+            final boolean ok = accepted;
+            final String outcome = result;
+            runOnUiThread(() -> {
+                pairPrimaryButton.setClickable(true);
+                if (ok) {
+                    String name = pairTargetName;
+                    hideWifiPairing();
+                    applyLinkedDesktop(name, true);
+                    hostInput.setText(ip);
+                    restartControlClient();
+                } else if ("expired".equals(outcome)) {
+                    setWifiPairingState("expired");
+                } else {
+                    pairErrorAttempts = Math.max(0, pairErrorAttempts - 1);
+                    if (pairErrorAttempts <= 0) {
+                        setWifiPairingState("expired");
+                    } else {
+                        setWifiPairingState("incorrect");
+                        if ("unreachable".equals(outcome)) {
+                            pairNoteView.setText("Could not reach desktop. Make sure LKam is running on the same network.");
+                        }
+                    }
+                }
+            });
+        }, "PairVerify").start();
     }
 
     private void startPairTimer() {
@@ -1588,19 +1553,16 @@ public class MainActivity extends Activity {
 
     private void applyLinkedDesktop(String name, boolean wifi) {
         pairedLinked = true;
-        if (readyTitleText != null) readyTitleText.setText(name);
-        if (readySubtitleText != null) readySubtitleText.setText(
-            wifi ? "Paired over Wi-Fi  ·  not sharing yet" : "Desktop host  ·  this network");
-        if (readyTransportKey != null) readyTransportKey.setText(wifi ? "Wi-Fi" : "USB");
-        if (readyTransportVal != null) readyTransportVal.setText(wifi ? "38 ms" : "0.6 ms");
-        if (readyResKey != null) readyResKey.setText(wifi ? "720p30" : "1080p30");
-        if (readyBitrateVal != null) readyBitrateVal.setText(wifi ? "2.4 Mbps" : "4.8 Mbps");
-        if (ctaSubtitleText != null) ctaSubtitleText.setText("Screen and camera to " + name);
-        if (noteTitleText != null) noteTitleText.setText(wifi ? "Paired  ·  not sharing yet" : "Studio A publishes a virtual camera");
-        if (noteBodyText != null) noteBodyText.setText(wifi
-            ? "Tap Start sharing to send screen and camera."
-            : "Pick LKam in Zoom or Meet to use this feed.");
-        if (wifi) selectQuality(0);
+        linkedDesktopName = name == null ? "" : name;
+        useBluetooth = false;
+        if (wifi) {
+            transportMode = MODE_WIFI;
+            selectQuality(0);
+        } else {
+            transportMode = MODE_USB;
+            refreshQualityForTransport();
+        }
+        refreshReadyState();
         refreshUiState();
     }
 
@@ -1618,7 +1580,8 @@ public class MainActivity extends Activity {
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
         LinearLayout top = horizontal();
-        top.addView(pill("● SHARING", "#ff4d5e", "#2a1216", "#ff4d5e"));
+        dimStatusPill = pill("● DIMMED", "#4fe3c1", "#0f2a27", "#1f6b5c");
+        top.addView(dimStatusPill);
         View topSpace = new View(this);
         top.addView(topSpace, lp(1, 1, 1f));
         dimTimerText = tv("Dimmed  ·  00:00", 9f, "#aab4c4", false);
@@ -1638,14 +1601,14 @@ public class MainActivity extends Activity {
         haloWrap.addView(halo);
         content.addView(haloWrap, lp(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
-        TextView stillTitle = tv("Still sharing", 22f, "#f4f7fb", true);
-        stillTitle.setGravity(Gravity.CENTER_HORIZONTAL);
-        stillTitle.setPadding(0, dp(22), 0, 0);
-        content.addView(stillTitle);
-        TextView stillBody = tv("LKam's display is dimmed to save battery. Your inputs keep running — Studio A still receives the live feed.", 10f, "#aab4c4", false);
-        stillBody.setGravity(Gravity.CENTER_HORIZONTAL);
-        stillBody.setPadding(dp(10), dp(8), dp(10), 0);
-        content.addView(stillBody);
+        dimTitleText = tv("Screen dimmed", 22f, "#f4f7fb", true);
+        dimTitleText.setGravity(Gravity.CENTER_HORIZONTAL);
+        dimTitleText.setPadding(0, dp(22), 0, 0);
+        content.addView(dimTitleText);
+        dimBodyText = tv("LKam's display is dimmed to save battery. Start sharing to send your camera feed.", 10f, "#aab4c4", false);
+        dimBodyText.setGravity(Gravity.CENTER_HORIZONTAL);
+        dimBodyText.setPadding(dp(10), dp(8), dp(10), 0);
+        content.addView(dimBodyText);
 
         LinearLayout stats = vertical();
         stats.setBackground(roundedBg("#10131a", 14f, "#262c3a", 1f));
@@ -1653,10 +1616,10 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams stLp = new LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         stLp.topMargin = dp(18);
-        dimBatteryText = addCoolRow(stats, "Battery", "82%  ·  about 4 h left", true);
-        dimTransportText = addCoolRow(stats, "Transport", "USB  ·  0.6 ms", true);
+        dimBatteryText = addCoolRow(stats, "Battery", "--", true);
+        dimTransportText = addCoolRow(stats, "Transport", "--", true);
         dimDroppedText = addCoolRow(stats, "Frames dropped", "0 of 0", true);
-        dimInputsText = addCoolRow(stats, "Inputs", "Camera on  ·  Mic off", false);
+        dimInputsText = addCoolRow(stats, "Inputs", "Camera off", false);
         content.addView(stats, stLp);
 
         LinearLayout brighten = horizontal();
@@ -1668,7 +1631,7 @@ public class MainActivity extends Activity {
         LinearLayout bText = vertical();
         bText.setPadding(dp(10), 0, 0, 0);
         bText.addView(tv("Brighten LKam", 11f, "#f4f7fb", true));
-        bText.addView(tv("Double-tap anywhere to return", 9f, "#aab4c4", false));
+        bText.addView(tv("Tap anywhere to return", 9f, "#aab4c4", false));
         brighten.addView(bText, lp(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         LinearLayout.LayoutParams brLp = new LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
@@ -1708,7 +1671,25 @@ public class MainActivity extends Activity {
 
     private void updateDimInputs() {
         if (dimInputsText != null) {
-            dimInputsText.setText("Camera " + (cameraEnabled ? "on" : "off") + "  ·  Mic " + (micEnabled ? "on" : "off"));
+            dimInputsText.setText("Camera " + (cameraEnabled ? "on" : "off"));
+        }
+    }
+
+    private void updateDimState() {
+        if (dimStatusPill == null) return;
+        boolean sharing = streaming.get();
+        dimStatusPill.setText(sharing ? "● SHARING" : "● DIMMED");
+        dimStatusPill.setTextColor(col(sharing ? "#ff4d5e" : "#4fe3c1"));
+        dimStatusPill.setBackground(roundedBg(
+            sharing ? "#2a1216" : "#0f2a27", 11f,
+            sharing ? "#ff4d5e" : "#1f6b5c", 1f));
+        if (dimTitleText != null) {
+            dimTitleText.setText(sharing ? "Still sharing" : "Screen dimmed");
+        }
+        if (dimBodyText != null) {
+            dimBodyText.setText(sharing
+                ? "LKam's display is dimmed to save battery. Your inputs keep running — the desktop still receives the live feed."
+                : "LKam's display is dimmed to save battery. Start sharing to send your camera feed.");
         }
     }
 
@@ -1717,7 +1698,7 @@ public class MainActivity extends Activity {
         runOnUiThread(() -> {
             boolean isStreaming = streaming.get();
             boolean hasPermission = hasCameraPermission();
-            boolean canShare = hasPermission || screenOnlyMode;
+            boolean canShare = hasPermission;
             permissionView.setVisibility(!canShare && !cameraPermissionDenied ? View.VISIBLE : View.GONE);
             permissionDeniedView.setVisibility(!canShare && cameraPermissionDenied ? View.VISIBLE : View.GONE);
             shareContent.setVisibility(canShare ? View.VISIBLE : View.GONE);
@@ -1730,24 +1711,36 @@ public class MainActivity extends Activity {
             liveQuickContainer.setVisibility(isStreaming ? View.VISIBLE : View.GONE);
             liveSessionContainer.setVisibility(isStreaming ? View.VISIBLE : View.GONE);
             textureView.setVisibility(hasPermission ? View.VISIBLE : View.GONE);
-            if (!hasPermission && screenOnlyMode) {
-                readyHeroContent.setVisibility(View.GONE);
-            }
+            refreshReadyState();
+            updateDimInputs();
 
             String pillText;
             String pillColor;
             String pillBg;
             String pillStroke;
+            boolean streamConnected = "#22C55E".equals(lastStatusColor);
             if (isStreaming) {
-                pillText = "● LIVE";
-                pillColor = "#ff4d5e";
-                pillBg = "#2a1216";
-                pillStroke = "#ff4d5e";
+                if (streamConnected) {
+                    pillText = "● LIVE";
+                    pillColor = "#ff4d5e";
+                    pillBg = "#2a1216";
+                    pillStroke = "#ff4d5e";
+                } else {
+                    pillText = "● CONNECTING";
+                    pillColor = "#f5b942";
+                    pillBg = "#2b2210";
+                    pillStroke = "#f5b942";
+                }
             } else if (lastStatusColor.equals("#EF4444") || lastStatusColor.equals("#FF4D5E")) {
                 pillText = "ERROR";
                 pillColor = "#ff4d5e";
                 pillBg = "#2a1216";
                 pillStroke = "#ff4d5e";
+            } else if (!hasPermission) {
+                pillText = "● SETUP";
+                pillColor = "#f5b942";
+                pillBg = "#2b2210";
+                pillStroke = "#f5b942";
             } else if (controlConnected || pairedLinked) {
                 pillText = "● LINKED";
                 pillColor = "#4ade9b";
@@ -1762,6 +1755,17 @@ public class MainActivity extends Activity {
             statusText.setText(pillText);
             statusText.setTextColor(col(pillColor));
             statusText.setBackground(roundedBg(pillBg, 11f, pillStroke, 1f));
+            if (liveStatusPill != null) {
+                if (isStreaming && streamConnected) {
+                    liveStatusPill.setText("● LIVE");
+                    liveStatusPill.setTextColor(col("#ff4d5e"));
+                    liveStatusPill.setBackground(roundedBg("#2a1216", 11f, "#ff4d5e", 1f));
+                } else if (isStreaming) {
+                    liveStatusPill.setText("● CONNECTING");
+                    liveStatusPill.setTextColor(col("#f5b942"));
+                    liveStatusPill.setBackground(roundedBg("#2b2210", 11f, "#f5b942", 1f));
+                }
+            }
             updateLiveStats();
         });
     }
@@ -1776,14 +1780,16 @@ public class MainActivity extends Activity {
         if (dimTimerText != null) {
             dimTimerText.setText("Dimmed  ·  " + String.format("%02d:%02d", m, s));
         }
-        double mbps = liveBitrateMbps > 0 ? liveBitrateMbps : 4.8;
-        double fps = liveFps > 0 ? liveFps : Math.max(1, targetFps);
+        double mbps = Math.max(0.0, liveBitrateMbps);
         liveBitrateValue.setText(String.format(java.util.Locale.US, "%.1f", mbps));
-        liveLatencyValue.setText(String.format(java.util.Locale.US, "%.0f", 1000.0 / Math.max(1, targetFps)));
-        liveDropValue.setText(String.format(java.util.Locale.US, "%.1f", 0.0));
+        liveLatencyValue.setText("--");
+        double dropPercent = liveTotalFrames > 0
+            ? Math.min(100.0, liveDroppedFrames * 100.0 / liveTotalFrames)
+            : 0.0;
+        liveDropValue.setText(String.format(java.util.Locale.US, "%.1f", dropPercent));
         liveTempValue.setText("--");
-        String transport = transportMode == MODE_USB ? "USB 3.2" : transportMode == MODE_WIFI ? "Wi-Fi" : "Bluetooth";
-        liveSourceText.setText("Screen  ·  " + captureSize.getWidth() + " × " + captureSize.getHeight());
+        String transport = transportLabel();
+        liveSourceText.setText("Camera  ·  " + captureSize.getWidth() + " × " + captureSize.getHeight());
         if (liveSessionTransport != null) {
             liveSessionTransport.setText(transport);
             liveSessionResolution.setText(captureSize.getWidth() + " × " + captureSize.getHeight());
@@ -1791,11 +1797,11 @@ public class MainActivity extends Activity {
         }
         if (dimBatteryText != null) {
             dimBatteryText.setText(batterySummary());
-            dimTransportText.setText(transport + "  ·  0.6 ms");
-            long frames = elapsedMs > 0 ? Math.max(0, Math.round(fps * (elapsedMs / 1000.0))) : 0;
-            dimDroppedText.setText(liveDroppedFrames + " of " + frames);
+            dimTransportText.setText(transport);
+            dimDroppedText.setText(liveDroppedFrames + " of " + liveTotalFrames);
             updateDimInputs();
         }
+        updateDimState();
     }
 
     private String batterySummary() {
@@ -1807,11 +1813,11 @@ public class MainActivity extends Activity {
                 int scale = battery.getIntExtra(BatteryManager.EXTRA_SCALE, 100);
                 if (level >= 0 && scale > 0) {
                     int pct = Math.round(level * 100f / scale);
-                    return pct + "%  ·  " + Math.max(1, pct / 25) + " h left";
+                    return pct + "%";
                 }
             }
         } catch (Exception ignored) {}
-        return "82%  ·  4 h left";
+        return "--";
     }
 
     private void flipCamera() {
@@ -1846,6 +1852,7 @@ public class MainActivity extends Activity {
         }
         transportMode = MODE_WIFI;
         useBluetooth = false;
+        refreshQualityForTransport();
         btnMode.setText("Wi-Fi");
         hostInput.setFocusableInTouchMode(true);
         hostInput.setText("");
@@ -1864,6 +1871,7 @@ public class MainActivity extends Activity {
         }
         transportMode = MODE_USB;
         useBluetooth = false;
+        refreshQualityForTransport();
         stopWifiListener();
         btnMode.setText("USB");
         btnMode.setBackgroundColor(col("#222633"));
@@ -1877,18 +1885,10 @@ public class MainActivity extends Activity {
         if (screenOff == enable) return;
         screenOff = enable;
         WindowManager.LayoutParams lp = getWindow().getAttributes();
-        View decor = getWindow().getDecorView();
         if (enable) {
             previousScreenBrightness = lp.screenBrightness;
             lp.screenBrightness = 0.05f;
             getWindow().setAttributes(lp);
-            decor.setSystemUiVisibility(
-                View.SYSTEM_UI_FLAG_FULLSCREEN
-                    | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-                    | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-                    | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-                    | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-                    | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
             if (screenOffOverlay != null) {
                 screenOffOverlay.setVisibility(View.VISIBLE);
                 screenOffOverlay.bringToFront();
@@ -1898,7 +1898,6 @@ public class MainActivity extends Activity {
         } else {
             lp.screenBrightness = previousScreenBrightness;
             getWindow().setAttributes(lp);
-            decor.setSystemUiVisibility(View.SYSTEM_UI_FLAG_VISIBLE);
             if (screenOffOverlay != null) screenOffOverlay.setVisibility(View.GONE);
             if (btnScreenOff != null) btnScreenOff.setText("Screen Off");
         }
@@ -1927,6 +1926,13 @@ public class MainActivity extends Activity {
 
         void setOnCheckedChangeListener(OnCheckedChangeListener l) {
             listener = l;
+        }
+
+        void setChecked(boolean value) {
+            if (checked != value) {
+                checked = value;
+                invalidate();
+            }
         }
 
         @Override
@@ -2040,10 +2046,6 @@ public class MainActivity extends Activity {
                 canvas.drawLine(5, 4.6f, 6, 2.8f, paint);
                 canvas.drawLine(6, 2.8f, 10, 2.8f, paint);
                 canvas.drawLine(10, 2.8f, 11, 4.6f, paint);
-            } else if (name.equals("mic")) {
-                canvas.drawRoundRect(new RectF(5.5f, 1.5f, 10.5f, 9.7f), 2.5f, 2.5f, paint);
-                canvas.drawArc(new RectF(3, 5.5f, 13, 11.5f), 0, 180, false, paint);
-                canvas.drawLine(8, 11.5f, 8, 14, paint);
             } else if (name.equals("moon")) {
                 path.moveTo(11.6f, 10.8f);
                 path.cubicTo(8, 11.8f, 4.8f, 8.6f, 5.8f, 5);
@@ -2412,6 +2414,7 @@ public class MainActivity extends Activity {
         }
         transportMode = (transportMode + 1) % 3;
         useBluetooth = (transportMode == MODE_BT);
+        refreshQualityForTransport();
 
         if (transportMode == MODE_BT) {
             stopControlClient();
@@ -2468,6 +2471,9 @@ public class MainActivity extends Activity {
 
     private void discoverDesktopOnWifi() {
         setUiStatus("Scanning Wi-Fi...", "#F59E0B");
+        runOnUiThread(() -> {
+            if (deviceScanTitle != null) deviceScanTitle.setText("Scanning this network");
+        });
         new Thread(() -> {
             List<String[]> found = new ArrayList<>();
             try (DatagramSocket ds = new DatagramSocket()) {
@@ -2519,6 +2525,7 @@ public class MainActivity extends Activity {
 
             runOnUiThread(() -> {
                 if (transportMode != MODE_WIFI) return;
+                if (deviceScanTitle != null) deviceScanTitle.setText("Scan for desktops");
                 wifiNetworks.clear();
                 wifiNetworks.addAll(found);
                 if (deviceScanSubtitle != null) {
@@ -2664,7 +2671,8 @@ public class MainActivity extends Activity {
         streaming.set(true);
         streamStartedAt = System.currentTimeMillis();
         liveBitrateMbps = 0.0;
-        liveFps = 0.0;
+        liveDroppedFrames = 0;
+        liveTotalFrames = 0;
         runOnUiThread(this::refreshUiState);
         setUiStatus(useBluetooth ? "Connecting BT..." : "Connecting...", "#F59E0B");
 
@@ -2772,6 +2780,7 @@ public class MainActivity extends Activity {
             long bytesSentWindow = 0;
             int framesWindow = 0;
             long totalDropped = 0;
+            long totalFramesSeen = 0;
             long windowStart = System.currentTimeMillis();
             boolean needSyncFrame = false;
             final String transportDesc = useBluetooth
@@ -2798,6 +2807,7 @@ public class MainActivity extends Activity {
                                 sendQueue.offer(data);
                             }
                         } else if (!needSyncFrame || isKey) {
+                            totalFramesSeen += 1;
                             if (sendQueue.offer(data)) {
                                 needSyncFrame = false;
                                 bytesSentWindow += data.length;
@@ -2829,8 +2839,8 @@ public class MainActivity extends Activity {
                             activeCameraId != null ? activeCameraId : "?", bestFpsRange.toString()
                         );
                         liveBitrateMbps = mbps;
-                        liveFps = fps;
                         liveDroppedFrames = dropped;
+                        liveTotalFrames = totalFramesSeen;
                         runOnUiThread(() -> {
                             statsText.setText(msg);
                             if (techText != null) techText.setText(techMsg);
@@ -2942,7 +2952,10 @@ public class MainActivity extends Activity {
                         controlOut = s.getOutputStream();
                     }
                     controlConnected = true;
-                    runOnUiThread(this::refreshUiState);
+                    runOnUiThread(() -> {
+                        refreshReadyState();
+                        refreshUiState();
+                    });
                     sendCameraCapabilities();
                     BufferedReader reader = new BufferedReader(new InputStreamReader(s.getInputStream(), "UTF-8"));
                     String line;
@@ -2960,7 +2973,10 @@ public class MainActivity extends Activity {
                             controlSocket = null;
                             controlOut = null;
                             controlConnected = false;
-                            runOnUiThread(this::refreshUiState);
+                            runOnUiThread(() -> {
+                                refreshReadyState();
+                                refreshUiState();
+                            });
                         }
                     }
                     if (s != null) {

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import sys
 import threading
@@ -14,6 +15,16 @@ try:
     import cv2  # type: ignore
 except ImportError:  # pragma: no cover
     cv2 = None
+
+_CAPTURE_ERRORS: tuple[type[Exception], ...] = (
+    AttributeError,
+    OSError,
+    RuntimeError,
+    TypeError,
+    ValueError,
+)
+if cv2 is not None and hasattr(cv2, "error"):
+    _CAPTURE_ERRORS = (*_CAPTURE_ERRORS, cv2.error)
 
 CameraSource = int | str
 _capture_open_lock = threading.Lock()
@@ -64,7 +75,7 @@ def _probe_manual_controls(capture: Any) -> dict:
         return manual
     exp_auto_prop = getattr(cv2, "CAP_PROP_AUTO_EXPOSURE", None)
     exp_prop = getattr(cv2, "CAP_PROP_EXPOSURE", None)
-    try:
+    with contextlib.suppress(_CAPTURE_ERRORS):
         if exp_auto_prop is not None and exp_prop is not None:
             capture.set(exp_auto_prop, 0.25 if os.name == "nt" else 1.0)
             valid: list[float] = []
@@ -80,11 +91,9 @@ def _probe_manual_controls(capture: Any) -> dict:
                     "max": max(valid),
                 }
             capture.set(exp_auto_prop, 0.75 if os.name == "nt" else 3.0)
-    except Exception:
-        pass
     wb_auto_prop = getattr(cv2, "CAP_PROP_AUTO_WB", None)
     wb_temp_prop = getattr(cv2, "CAP_PROP_WB_TEMPERATURE", None)
-    try:
+    with contextlib.suppress(_CAPTURE_ERRORS):
         if wb_auto_prop is not None and wb_temp_prop is not None:
             capture.set(wb_auto_prop, 0)
             valid_temps: list[float] = []
@@ -98,10 +107,8 @@ def _probe_manual_controls(capture: Any) -> dict:
                     "max": max(valid_temps),
                 }
             capture.set(wb_auto_prop, 1)
-    except Exception:
-        pass
     focus_prop = getattr(cv2, "CAP_PROP_FOCUS", None)
-    try:
+    with contextlib.suppress(_CAPTURE_ERRORS):
         if focus_prop is not None:
             valid_focus: list[float] = []
             for value in (0, 50, 100, 200):
@@ -113,8 +120,6 @@ def _probe_manual_controls(capture: Any) -> dict:
                     "min": min(valid_focus),
                     "max": max(valid_focus),
                 }
-    except Exception:
-        pass
     return manual
 
 
@@ -135,8 +140,8 @@ def probe_camera_capabilities(source: CameraSource) -> dict:
             for target_w, target_h in _PROBE_SIZES:
                 capture.set(cv2.CAP_PROP_FRAME_WIDTH, target_w)
                 capture.set(cv2.CAP_PROP_FRAME_HEIGHT, target_h)
-                actual_w = int(round(capture.get(cv2.CAP_PROP_FRAME_WIDTH)))
-                actual_h = int(round(capture.get(cv2.CAP_PROP_FRAME_HEIGHT)))
+                actual_w = round(capture.get(cv2.CAP_PROP_FRAME_WIDTH))
+                actual_h = round(capture.get(cv2.CAP_PROP_FRAME_HEIGHT))
                 if (
                     actual_w >= 160
                     and actual_h >= 120
@@ -163,7 +168,7 @@ def probe_camera_capabilities(source: CameraSource) -> dict:
                 if len(timestamps) >= 2:
                     span = timestamps[-1] - timestamps[0]
                     if span > 0:
-                        measured = int(round((len(timestamps) - 1) / span))
+                        measured = round((len(timestamps) - 1) / span)
                         if measured >= 1:
                             fps_values = [min(60, measured)]
             auto_controls = {
@@ -171,7 +176,7 @@ def probe_camera_capabilities(source: CameraSource) -> dict:
                 "auto_exposure": False,
                 "auto_focus": False,
             }
-            try:
+            with contextlib.suppress(_CAPTURE_ERRORS):
                 wb_prop = getattr(cv2, "CAP_PROP_AUTO_WB", None)
                 if wb_prop is not None:
                     original = capture.get(wb_prop)
@@ -179,9 +184,7 @@ def probe_camera_capabilities(source: CameraSource) -> dict:
                     if capture.set(wb_prop, test_value) and capture.get(wb_prop) >= 0:
                         auto_controls["auto_white_balance"] = True
                     capture.set(wb_prop, original if original >= 0 else 1)
-            except Exception:
-                pass
-            try:
+            with contextlib.suppress(_CAPTURE_ERRORS):
                 exp_prop = getattr(cv2, "CAP_PROP_AUTO_EXPOSURE", None)
                 if exp_prop is not None:
                     auto_value = 0.75 if os.name == "nt" else 3.0
@@ -190,9 +193,7 @@ def probe_camera_capabilities(source: CameraSource) -> dict:
                     ok_manual = bool(capture.set(exp_prop, manual_value))
                     auto_controls["auto_exposure"] = ok_auto and ok_manual
                     capture.set(exp_prop, auto_value)
-            except Exception:
-                pass
-            try:
+            with contextlib.suppress(_CAPTURE_ERRORS):
                 focus_prop = getattr(cv2, "CAP_PROP_AUTOFOCUS", None)
                 if focus_prop is not None:
                     ok_off = bool(capture.set(focus_prop, 0))
@@ -201,8 +202,6 @@ def probe_camera_capabilities(source: CameraSource) -> dict:
                         ok_off and ok_on and capture.get(focus_prop) >= 0
                     )
                     capture.set(focus_prop, 1)
-            except Exception:
-                pass
             return {
                 "resolutions": [[w, h] for w, h in sizes],
                 "fps": fps_values,
@@ -283,7 +282,7 @@ class LocalCameraSource:
         balance_temp = int(settings.get("balance_temperature", 5000))
         focus_mode = settings.get("focus_mode", "hardware_auto")
         focus_value = int(settings.get("focus_value", 50))
-        try:
+        with contextlib.suppress(_CAPTURE_ERRORS):
             exp_prop = getattr(cv2, "CAP_PROP_AUTO_EXPOSURE", None)
             if exp_prop is not None:
                 auto_value = 0.75 if os.name == "nt" else 3.0
@@ -300,9 +299,7 @@ class LocalCameraSource:
                                 lo, hi = -12.0, -1.0
                             mapped = self._map_range(exposure_value, 0, 100, lo, hi)
                             capture.set(exp_prop_value, mapped)
-        except Exception:
-            pass
-        try:
+        with contextlib.suppress(_CAPTURE_ERRORS):
             wb_prop = getattr(cv2, "CAP_PROP_AUTO_WB", None)
             if wb_prop is not None:
                 if balance_mode == "hardware_auto":
@@ -315,9 +312,7 @@ class LocalCameraSource:
                             lo, hi = ranges["balance"]
                             temp = max(lo, min(hi, float(balance_temp)))
                             capture.set(wb_temp_prop, temp)
-        except Exception:
-            pass
-        try:
+        with contextlib.suppress(_CAPTURE_ERRORS):
             focus_prop = getattr(cv2, "CAP_PROP_AUTOFOCUS", None)
             if focus_prop is not None:
                 if focus_mode == "hardware_auto":
@@ -330,8 +325,6 @@ class LocalCameraSource:
                             lo, hi = ranges["focus"]
                             target = self._map_range(focus_value, 0, 100, lo, hi)
                             capture.set(focus_value_prop, target)
-        except Exception:
-            pass
 
     @staticmethod
     def _control_signature(settings: dict) -> tuple:
@@ -371,11 +364,9 @@ class LocalCameraSource:
         focus_prop = getattr(cv2, "CAP_PROP_FOCUS", None)
         if focus_prop is None:
             return
-        try:
+        with contextlib.suppress(_CAPTURE_ERRORS):
             lo, hi = ranges["focus"]
             capture.set(focus_prop, self._map_range(command, 0, 100, lo, hi))
-        except Exception:
-            pass
 
     def status(self) -> dict:
         with self._lock:
@@ -454,14 +445,12 @@ class LocalCameraSource:
                     continue
                 failures = 0
                 self.pipeline.process_bgr(frame, encode_preview=False)
-        except Exception as exc:
+        except _CAPTURE_ERRORS as exc:
             with self._lock:
                 self._error = f"Local camera error: {exc}"
         finally:
-            try:
+            with contextlib.suppress(_CAPTURE_ERRORS):
                 capture.release()
-            except Exception:
-                pass
             with _capture_open_lock:
                 _camera_in_use.clear()
             with self._lock:

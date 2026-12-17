@@ -1,6 +1,7 @@
 import time
 import unittest
 from types import SimpleNamespace
+from typing import ClassVar
 from unittest import mock
 
 from src import local_camera
@@ -12,7 +13,7 @@ from src.local_camera import (
 
 
 class _FakeCapture:
-    instances = []
+    instances: ClassVar[list] = []
 
     def __init__(self, source, *args):
         self.source = source
@@ -111,9 +112,11 @@ class TestLocalCamera(unittest.TestCase):
 
     def test_open_failure_raises_and_records_error(self):
         source = LocalCameraSource(_RecordingPipeline())
-        with mock.patch.object(local_camera, "cv2", _fake_cv2()):
-            with self.assertRaises(RuntimeError):
-                source.start(99)
+        with (
+            mock.patch.object(local_camera, "cv2", _fake_cv2()),
+            self.assertRaises(RuntimeError),
+        ):
+            source.start(99)
         status = source.status()
         self.assertFalse(status["active"])
         self.assertIn("Could not open camera source", status["error"])

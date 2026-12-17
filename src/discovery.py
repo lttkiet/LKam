@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import random
 import socket
 import threading
 import time
@@ -32,6 +33,9 @@ class DiscoveryService:
         self._lock = threading.Lock()
         self._phones: dict[str, dict] = {}
         self._approved_ips: set[str] = {"127.0.0.1"}
+        self._pairing_code: str | None = None
+        self._pairing_expires_at: float = 0.0
+        self.PAIRING_TTL_SECONDS = 120.0
 
     def start(self) -> None:
         if self._thread is not None:
@@ -105,6 +109,36 @@ class DiscoveryService:
         with self._lock:
             return ip in self._approved_ips
 
+    def new_pairing_code(self) -> str:
+        with self._lock:
+            self._pairing_code = f"{random.randint(0, 999999):06d}"
+            self._pairing_expires_at = time.monotonic() + self.PAIRING_TTL_SECONDS
+            return self._pairing_code
+
+    def pairing_code(self) -> str:
+        with self._lock:
+            if (
+                self._pairing_code is None
+                or time.monotonic() >= self._pairing_expires_at
+            ):
+                self._pairing_code = f"{random.randint(0, 999999):06d}"
+                self._pairing_expires_at = time.monotonic() + self.PAIRING_TTL_SECONDS
+            return self._pairing_code
+
+    def verify_pairing_code(self, ip: str, code: str) -> str:
+        with self._lock:
+            if (
+                self._pairing_code is None
+                or time.monotonic() >= self._pairing_expires_at
+            ):
+                return "expired"
+            if code != self._pairing_code:
+                return "incorrect"
+            self._approved_ips.add(ip)
+            if ip in self._phones:
+                self._phones[ip]["pending_confirm"] = False
+            return "ok"
+
     def send_connect_invite(self, phone_ip: str) -> bool:
         """Send a UDP connect invitation to `phone_ip:9003`."""
         if self._sock is None:
@@ -154,7 +188,7 @@ class DiscoveryService:
         while not self._stop_event.is_set() and self._sock is not None:
             try:
                 data, addr = self._sock.recvfrom(2048)
-            except socket.timeout:
+            except TimeoutError:
                 continue
             except OSError:
                 break
@@ -187,3 +221,15 @@ class DiscoveryService:
                         "seen_at": time.monotonic(),
                         "pending_confirm": addr[0] not in self._approved_ips,
                     }
+            elif text.startswith("LKAM_PAIR:"):
+                code = text.split(":", 1)[1].strip()
+                result = self.verify_pairing_code(addr[0], code)
+                reply = (
+                    b"LKAM_PAIR_OK"
+                    if result == "ok"
+                    else f"LKAM_PAIR_FAIL:{result}".encode()
+                )
+                try:
+                    self._sock.sendto(reply, addr)
+                except OSError:
+                    pass

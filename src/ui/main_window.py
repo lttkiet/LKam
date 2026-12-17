@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import socket
+import sys
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
-from PySide6.QtCore import QRectF, QTimer, QUrl, Qt, Signal
+from PySide6.QtCore import QRectF, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import (
     QColor,
     QDesktopServices,
@@ -21,7 +24,6 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QApplication,
-    QDialog,
     QFrame,
     QGridLayout,
     QHBoxLayout,
@@ -62,9 +64,6 @@ from .widgets import (
     IconButton,
     LabeledSlider,
     PillLabel,
-    ToggleSwitch,
-    divider,
-    inner_card,
     section_label,
 )
 
@@ -99,7 +98,11 @@ def _res_tag(width: int, height: int) -> str:
 def _hud_res(width: int, height: int, fps: float) -> str:
     tag = _res_tag(width, height)
     sep = "" if tag.endswith("p") else "@"
-    return f"{tag}{sep}{int(round(fps))}"
+    return f"{tag}{sep}{round(fps)}"
+
+
+def _default_vcam_device() -> str:
+    return "LKam Virtual Camera" if sys.platform.startswith("win") else "/dev/video2"
 
 
 def _display_path(path: Any) -> str:
@@ -109,7 +112,7 @@ def _display_path(path: Any) -> str:
         if raw.lower().startswith(home.lower()):
             raw = "~" + raw[len(home) :]
         return raw.replace("\\", "/")
-    except Exception:
+    except (AttributeError, TypeError, ValueError):
         return str(path)
 
 
@@ -176,6 +179,16 @@ class ToastBanner(QFrame):
             )
 
 
+class ClickScrim(QFrame):
+    """Dimmed backdrop that closes the narrow rail overlay on click."""
+
+    clicked = Signal()
+
+    def mousePressEvent(self, event: Any) -> None:
+        self.clicked.emit()
+        super().mousePressEvent(event)
+
+
 class HaloIcon(QWidget):
     """Halo/ring with a centered line icon."""
 
@@ -196,7 +209,7 @@ class HaloIcon(QWidget):
 
     def resize_to(self, size: int) -> None:
         self.setFixedSize(size, size)
-        self._icon_size = max(24, int(round(size * 44 / 280)))
+        self._icon_size = max(24, round(size * 44 / 280))
         self._icon.setFixedSize(self._icon_size, self._icon_size)
         self._icon.move(
             (size - self._icon_size) // 2,
@@ -229,10 +242,13 @@ class VcamErrorOverlay(QWidget):
         self,
         parent: QWidget,
         device: str,
+        width: int = 1280,
+        height: int = 720,
         on_retry: Callable[[], None] | None = None,
     ) -> None:
         super().__init__(parent)
         self.on_retry = on_retry
+        is_windows = sys.platform.startswith("win")
         self.setObjectName("VcamErrorOverlay")
         self.setStyleSheet(
             "QWidget#VcamErrorOverlay { background-color: transparent; }"
@@ -268,10 +284,34 @@ class VcamErrorOverlay(QWidget):
         close.clicked.connect(self.hide)
         head.addWidget(close)
         lay.addLayout(head)
-        body = QLabel(
-            f"LKam could not open {device}. The v4l2loopback kernel module is not loaded, "
-            "so other apps cannot see the feed."
-        )
+        if is_windows:
+            body_text = (
+                f"LKam could not open {device}. The native virtual camera driver "
+                "is not installed or failed to start, so other apps cannot see the feed."
+            )
+            code_text = (
+                "native\\windows\\build_vcam.bat\nnative\\windows\\install_vcam.bat"
+            )
+            hint_text = (
+                "Run these once from the project folder, then restart LKam. "
+                "The installer requests elevation."
+            )
+            retry_text = "Retry after installing"
+        else:
+            body_text = (
+                f"LKam could not open {device}. The v4l2loopback kernel module "
+                "is not loaded, so other apps cannot see the feed."
+            )
+            code_text = (
+                "sudo modprobe v4l2loopback devices=1\n"
+                f"v4l2-ctl --set-fmt-video=width={width},height={height},pixelformat=YUYV"
+            )
+            hint_text = (
+                "You only need to run this once per boot. "
+                "Some kernels load it automatically."
+            )
+            retry_text = "Retry after loading"
+        body = QLabel(body_text)
         body.setStyleSheet("color: #aab4c4; font-size: 10px;")
         body.setWordWrap(True)
         lay.addWidget(body)
@@ -280,10 +320,7 @@ class VcamErrorOverlay(QWidget):
         code_frame.setObjectName("InnerCard")
         cf_lay = QHBoxLayout(code_frame)
         cf_lay.setContentsMargins(12, 10, 8, 10)
-        self.code_text = (
-            "sudo modprobe v4l2loopback devices=1\n"
-            "v4l2-ctl --set-fmt-video=width=1920,height=1080,pixelformat=YUYV"
-        )
+        self.code_text = code_text
         code = QLabel(self.code_text)
         code.setStyleSheet(
             "color: #f4f7fb; font-size: 9px; font-family: 'Cascadia Mono', Consolas, monospace;"
@@ -293,9 +330,7 @@ class VcamErrorOverlay(QWidget):
         copy_icon.clicked.connect(self._copy)
         cf_lay.addWidget(copy_icon)
         lay.addWidget(code_frame)
-        hint = QLabel(
-            "You only need to run this once per boot. Some kernels load it automatically."
-        )
+        hint = QLabel(hint_text)
         hint.setStyleSheet("color: #aab4c4; font-size: 9px;")
         hint.setWordWrap(True)
         lay.addWidget(hint)
@@ -306,7 +341,7 @@ class VcamErrorOverlay(QWidget):
         lay.addWidget(line)
         lay.addSpacing(8)
         actions = QHBoxLayout()
-        retry = QPushButton("Retry after loading")
+        retry = QPushButton(retry_text)
         retry.setObjectName("LinkButton")
         retry.setCursor(Qt.PointingHandCursor)
         retry.clicked.connect(self._retry)
@@ -413,6 +448,7 @@ class MainWindow(QMainWindow):
         self._short = False
         self._narrow_mode = False
         self._narrow_rail_open = False
+        self._narrow_scrim: ClickScrim | None = None
         self._compact_hide: list[QWidget] = []
         self._retry_failed_at = ""
         self._reconnect_attempt = 0
@@ -568,6 +604,8 @@ class MainWindow(QMainWindow):
             if self.rail_stack.parentWidget() is not None:
                 self.rail_stack.setParent(self.content_widget)
             self.content_layout.addWidget(self.rail_stack)
+        if self._narrow_scrim is not None:
+            self._narrow_scrim.hide()
         self.rail_stack.setFixedWidth(360 if self._tier == "wide" else 320)
         self.rail_stack.show()
 
@@ -582,17 +620,33 @@ class MainWindow(QMainWindow):
         self.rail_stack.setGeometry(
             central.width() - width - margin, top, width, height
         )
+        if self._narrow_scrim is not None:
+            self._narrow_scrim.setGeometry(
+                0, 72, central.width(), max(0, central.height() - 72)
+            )
 
     def _show_narrow_rail(self) -> None:
         if not self._narrow_mode:
             return
         self._narrow_rail_open = True
+        central = self.centralWidget()
+        if central is not None:
+            if self._narrow_scrim is None:
+                self._narrow_scrim = ClickScrim(central)
+                self._narrow_scrim.setStyleSheet(
+                    "background-color: rgba(4, 6, 10, 150); border: none;"
+                )
+                self._narrow_scrim.clicked.connect(self._hide_narrow_rail)
+            self._narrow_scrim.show()
+            self._narrow_scrim.raise_()
         self._position_narrow_rail()
         self.rail_stack.show()
         self.rail_stack.raise_()
 
     def _hide_narrow_rail(self) -> None:
         self._narrow_rail_open = False
+        if self._narrow_scrim is not None:
+            self._narrow_scrim.hide()
         if self._narrow_mode:
             self.rail_stack.hide()
 
@@ -684,6 +738,7 @@ class MainWindow(QMainWindow):
         btn.setCheckable(True)
         btn.setFixedHeight(36)
         btn.setCursor(Qt.PointingHandCursor)
+        btn.setToolTip(label)
         lay = QHBoxLayout(btn)
         lay.setContentsMargins(14, 0, 12, 0)
         lay.setSpacing(10)
@@ -800,7 +855,6 @@ class MainWindow(QMainWindow):
             on_apply_patch=self._apply_patch,
         )
         self.controls_card.tabChanged.connect(self._on_rail_tab_changed)
-        self.controls_card.on_ui_flags_changed = self._sync_preview_flags
 
         self.source_card = SourceCard(
             on_source_changed=self._on_source_changed,
@@ -884,8 +938,8 @@ class MainWindow(QMainWindow):
         ws_text = QVBoxLayout()
         ws_text.setContentsMargins(0, 4, 0, 4)
         ws_text.setSpacing(0)
-        ws_text.addWidget(self._label("Studio A", "Strong"))
-        ws_text.addWidget(self._label("Default profile", "Hint"))
+        ws_text.addWidget(self._label(socket.gethostname(), "Strong"))
+        ws_text.addWidget(self._label("This computer", "Hint"))
         card_lay.addLayout(ws_text, stretch=1)
         card_lay.addWidget(Icon("info", 16, TEXT_MUTED))
         ws_lay.addWidget(ws_card)
@@ -970,6 +1024,7 @@ class MainWindow(QMainWindow):
         settings_btn.setObjectName("SettingsButton")
         settings_btn.setFixedHeight(34)
         settings_btn.setCursor(Qt.PointingHandCursor)
+        settings_btn.setToolTip("Settings")
         sb_lay = QHBoxLayout(settings_btn)
         sb_lay.setContentsMargins(10, 0, 10, 0)
         sb_lay.setSpacing(10)
@@ -1057,8 +1112,10 @@ class MainWindow(QMainWindow):
         self.btn_settings_top = IconButton(
             "settings", 32, 16, TEXT, object_name="IconButton"
         )
+        self.btn_settings_top.setToolTip("Settings")
         self.btn_settings_top.clicked.connect(self._show_settings_dialog)
         self.btn_help_top = IconButton("help", 32, 16, TEXT, object_name="IconButton")
+        self.btn_help_top.setToolTip("Keyboard shortcuts")
         self.btn_help_top.clicked.connect(self._show_help)
         lay.addWidget(self.btn_narrow_rail)
         lay.addWidget(self.btn_settings_top)
@@ -1270,39 +1327,19 @@ class MainWindow(QMainWindow):
         lay.addLayout(buttons)
 
         note1 = QLabel(
-            "Stop streaming also ends this recording and saves it to "
-            f"{_display_path(self.config.output_dir)}. Stop recording keeps the stream live."
+            "Stop recording saves the MP4 to "
+            f"{_display_path(self.config.output_dir)} and keeps the stream live. "
+            "Stopping the stream also ends an active recording."
         )
         note1.setStyleSheet("color: #aab4c4; font-size: 10px;")
         note1.setWordWrap(True)
         lay.addWidget(note1)
         note2 = QLabel(
-            "Disk space is checked before every recording; the last 10 sessions are kept."
+            "Recordings capture the processed output, including active overlays and image adjustments."
         )
         note2.setStyleSheet("color: #aab4c4; font-size: 9px;")
+        note2.setWordWrap(True)
         lay.addWidget(note2)
-
-        toggles = QHBoxLayout()
-        toggles.setSpacing(10)
-        lbl1 = QLabel("Overlay on output")
-        lbl1.setStyleSheet("color: #aab4c4; font-size: 9px;")
-        self.sw_rec_overlay = ToggleSwitch(True, compact=True)
-        lbl2 = QLabel("Record microphone")
-        lbl2.setStyleSheet("color: #aab4c4; font-size: 9px;")
-        self.sw_rec_mic = ToggleSwitch(False, compact=True)
-        toggles.addWidget(lbl1)
-        toggles.addWidget(self.sw_rec_overlay)
-        toggles.addSpacing(20)
-        toggles.addWidget(lbl2)
-        toggles.addWidget(self.sw_rec_mic)
-        toggles.addStretch()
-        lay.addLayout(toggles)
-        note3 = QLabel(
-            "Overlay off: recordings keep the clean camera feed only — overlays stay preview-only."
-        )
-        note3.setStyleSheet("color: #aab4c4; font-size: 9px;")
-        note3.setWordWrap(True)
-        lay.addWidget(note3)
         return card
 
     def _build_vcam_card(self) -> QFrame:
@@ -1422,7 +1459,7 @@ class MainWindow(QMainWindow):
         st_lay.addWidget(section_label("SHORTCUTS"))
         lay.addWidget(shortcut_title)
         shortcuts = QLabel(
-            "P  start / stop streaming\nS  save snapshot\nR  start / stop recording\nEsc  leave fullscreen"
+            "P  start / stop streaming\nS  save snapshot\nR  start / stop recording\nEsc  leave fullscreen / close advanced"
         )
         shortcuts.setObjectName("MonoBox")
         shortcuts.setWordWrap(True)
@@ -1589,7 +1626,7 @@ class MainWindow(QMainWindow):
                 ),
                 (
                     "Allow this computer",
-                    "Accept the RSA prompt on the phone. LKam only requests screen capture, not file access.",
+                    "Accept the RSA prompt on the phone. LKam only requests camera access, not file access.",
                 ),
                 (
                     "Press Start",
@@ -1909,7 +1946,9 @@ class MainWindow(QMainWindow):
 
     def _show_vcam_error_overlay(self) -> None:
         st = self._last_status or {}
-        device = str(st.get("vcam_device") or self.config.vcam_device or "/dev/video2")
+        device = str(
+            st.get("vcam_device") or self.config.vcam_device or _default_vcam_device()
+        )
         if "/dev" not in device and "LKam" not in device:
             device = f"{device} missing"
         if self._vcam_overlay is not None:
@@ -1917,6 +1956,8 @@ class MainWindow(QMainWindow):
         overlay = VcamErrorOverlay(
             self.centralWidget(),
             device,
+            width=self.settings.width,
+            height=self.settings.height,
             on_retry=self._retry_vcam,
         )
         overlay.setGeometry(self.centralWidget().rect())
@@ -1934,7 +1975,9 @@ class MainWindow(QMainWindow):
         enabled = bool(st.get("vcam_enabled"))
         error = str(st.get("vcam_error") or "")
         active = bool(st.get("vcam_active"))
-        device = str(st.get("vcam_device") or self.config.vcam_device or "/dev/video2")
+        device = str(
+            st.get("vcam_device") or self.config.vcam_device or _default_vcam_device()
+        )
         if enabled and error:
             if not self._vcam_error_active:
                 self._vcam_error_active = True
@@ -2121,8 +2164,9 @@ class MainWindow(QMainWindow):
         d_lay.setSpacing(8)
         d_title = QLabel("Diagnostics")
         d_title.setStyleSheet("color: #f4f7fb; font-size: 11px; font-weight: 600;")
-        d_sub = QLabel("Last check 30 seconds ago")
+        d_sub = QLabel("Checking...")
         d_sub.setStyleSheet("color: #6b7688; font-size: 9px;")
+        self._diag_sub = d_sub
         d_lay.addWidget(d_title)
         d_lay.addWidget(d_sub)
         self._diag_rows: dict[str, tuple[QLabel, QLabel]] = {}
@@ -2201,17 +2245,17 @@ class MainWindow(QMainWindow):
                     dot.setStyleSheet(f"color: {ACCENT}; font-size: 7px;")
                     val.setText("Publishing")
                     val.setStyleSheet("color: #aab4c4; font-size: 9px;")
+                elif st.get("vcam_error"):
+                    dot.setStyleSheet(f"color: {DANGER}; font-size: 7px;")
+                    val.setText("Error")
+                    val.setStyleSheet(f"color: {DANGER_TEXT}; font-size: 9px;")
                 elif st.get("vcam_enabled"):
                     dot.setStyleSheet(f"color: {ACCENT}; font-size: 7px;")
-                    val.setText("Module loaded")
+                    val.setText("Idle")
                     val.setStyleSheet("color: #aab4c4; font-size: 9px;")
                 else:
                     dot.setStyleSheet("color: #6b7688; font-size: 7px;")
-                    val.setText(
-                        "Start a source first"
-                        if not st.get("connected")
-                        else "Available"
-                    )
+                    val.setText("Disabled")
                     val.setStyleSheet("color: #aab4c4; font-size: 9px;")
             elif key == "discovery":
                 ok = bool(st.get("lan_ips"))
@@ -2241,7 +2285,7 @@ class MainWindow(QMainWindow):
         phones = st.get("discovered_phones") or []
         if not phones:
             empty = QLabel(
-                "No desktops found yet. Open LKam on the phone and choose Wi-Fi pairing."
+                "No phones found yet. Open LKam on the phone and choose Wi-Fi pairing."
             )
             empty.setStyleSheet("color: #6b7688; font-size: 9px;")
             empty.setWordWrap(True)
@@ -2356,19 +2400,10 @@ class MainWindow(QMainWindow):
         )
 
     def _sync_preview_flags(self) -> None:
-        if not hasattr(self, "preview") or not hasattr(self, "controls_card"):
+        if not hasattr(self, "preview"):
             return
-        cc = self.controls_card
-        overlay_visible = (
-            bool(self._last_status.get("is_recording"))
-            or self._active_nav == "overlays"
-        )
         self.preview.show_grid = self._grid_on
         self.preview.show_safe_area = self._safe_area_on
-        self.preview.show_logo = cc.sw_logo.isChecked() and overlay_visible
-        self.preview.show_frame_border = cc.sw_border.isChecked() and overlay_visible
-        self.preview.show_lower_third = cc.sw_lower.isChecked() and overlay_visible
-        self.preview.privacy_blur = cc.sw_privacy.isChecked()
         self.preview.update()
 
     # -- source / capability helpers ---------------------------------------
@@ -2396,6 +2431,11 @@ class MainWindow(QMainWindow):
             serial = getattr(dev, "serial", "") or ""
             if serial:
                 return serial
+        peer = str(self._last_status.get("active_peer") or "")
+        if peer:
+            for phone in self._last_status.get("discovered_phones") or []:
+                if str(phone.get("ip") or "") == peer and phone.get("name"):
+                    return str(phone["name"])
         return "Android phone"
 
     def _display_source_name(self, source: object) -> str:
@@ -2423,6 +2463,11 @@ class MainWindow(QMainWindow):
         st = self._last_status or {}
         local_active = bool(st.get("local_camera_active"))
         local_source = st.get("local_camera_source")
+        measured_fps = float(st.get("fps") or 0.0)
+        fps = measured_fps if measured_fps > 0 else float(self.settings.fps)
+        sw = int(st.get("source_width") or self.settings.width)
+        sh = int(st.get("source_height") or self.settings.height)
+        fps_tag = f"{round(fps)} fps"
         if local_active or source.get("type") == "local":
             if local_active and local_source is not None:
                 name = self._display_source_name(local_source)
@@ -2430,18 +2475,16 @@ class MainWindow(QMainWindow):
                 name = self._display_source_name(source.get("source"))
             else:
                 name = "Local camera"
-            sw = int(st.get("source_width") or self.settings.width)
-            sh = int(st.get("source_height") or self.settings.height)
             self.controls_card.set_source_info(
                 name,
-                f"Local · {sw} × {sh} · {self.settings.fps} fps",
+                f"Local · {sw} × {sh} · {fps_tag}",
                 "camera",
             )
         elif source.get("type") == "custom":
             text = self.source_card.custom_text() or "Custom source"
             self.controls_card.set_source_info(
                 text,
-                f"Custom source · {self.settings.width} × {self.settings.height} · {self.settings.fps} fps",
+                f"Custom source · {sw} × {sh} · {fps_tag}",
                 "monitor",
             )
         else:
@@ -2454,7 +2497,7 @@ class MainWindow(QMainWindow):
                 transport = "USB"
             self.controls_card.set_source_info(
                 name,
-                f"{transport} · {self.settings.width} × {self.settings.height} · {self.settings.fps} fps",
+                f"{transport} · {sw} × {sh} · {fps_tag}",
                 "phone",
             )
 
@@ -2543,9 +2586,12 @@ class MainWindow(QMainWindow):
                 height = int(item[1])
             except (TypeError, ValueError):
                 continue
-            if 160 <= width <= 3840 and 120 <= height <= 2160:
-                if (width, height) not in res_opts:
-                    res_opts.append((width, height))
+            if (
+                160 <= width <= 3840
+                and 120 <= height <= 2160
+                and (width, height) not in res_opts
+            ):
+                res_opts.append((width, height))
         fps_opts: list[int] = []
         for item in fps_values:
             try:
@@ -2610,6 +2656,11 @@ class MainWindow(QMainWindow):
 
     def _apply_patch(self, patch: dict) -> None:
         self.settings.update(patch)
+        if patch.get("streaming") is False and self.pipeline.is_recording:
+            path = self.pipeline.stop_recording()
+            self._recording_started_at = None
+            if path is not None:
+                self._set_toast("Recording saved", subtitle=path.name)
         self.server.notify_settings_changed()
         self._sync_controls_from_settings()
 
@@ -2636,7 +2687,7 @@ class MainWindow(QMainWindow):
 
     def _sync_quick_controls(self) -> None:
         s = self.settings
-        self.quick_zoom_widget.set_value(int(round(s.zoom * 10)))
+        self.quick_zoom_widget.set_value(round(s.zoom * 10))
         self.quick_bright_widget.set_value(int(s.brightness))
         self.quick_exposure_widget.set_value(int(s.exposure_value))
         self.chip_mirror.setChecked(bool(s.flip_h))
@@ -2852,6 +2903,11 @@ class MainWindow(QMainWindow):
             return
         if self.server.local_camera_active():
             self.server.stop_local_camera()
+            if self.pipeline.is_recording:
+                path = self.pipeline.stop_recording()
+                self._recording_started_at = None
+                if path is not None:
+                    self._set_toast("Recording saved", subtitle=path.name)
             self._clear_preview()
         else:
             local_source = self._resolve_local_source()
@@ -2911,7 +2967,7 @@ class MainWindow(QMainWindow):
             self.left_stack.setFixedHeight(224)
             self._set_toast(
                 "Recording started",
-                subtitle="Overlays are included in the saved file.",
+                subtitle="Recording the processed output to the output folder.",
             )
         self._refresh_status()
 
@@ -2954,6 +3010,8 @@ class MainWindow(QMainWindow):
     def _set_adb_device_list(self, devices: list) -> None:
         self._adb_device_list = list(devices)
         self._rebuild_devices()
+        if hasattr(self, "_diag_sub"):
+            self._diag_sub.setText(f"Last check {time.strftime('%H:%M:%S')}")
 
     def _clear_device_rows(self) -> None:
         while self.device_list_layout.count():
@@ -3027,7 +3085,7 @@ class MainWindow(QMainWindow):
         self._toast_serial += 1
         serial = self._toast_serial
         if subtitle:
-            title, subtitle = text, subtitle
+            title = text
         elif error:
             title, subtitle = text, ""
         elif text.startswith("Saved: "):
@@ -3036,9 +3094,11 @@ class MainWindow(QMainWindow):
             title, subtitle = "Connected", text
         elif text.startswith("ADB error"):
             title, subtitle = "ADB error", text
-        elif "invite" in text.lower() or "Failed to invite" in text:
-            title, subtitle = text, ""
-        elif text.startswith("Recording"):
+        elif (
+            "invite" in text.lower()
+            or "Failed to invite" in text
+            or text.startswith("Recording")
+        ):
             title, subtitle = text, ""
         else:
             title, subtitle = text, ""
@@ -3095,6 +3155,8 @@ class MainWindow(QMainWindow):
             self.config,
             self._last_status,
             on_apply_patch=self._apply_patch,
+            pairing_code=self.server.new_pairing_code(),
+            on_new_pairing_code=self.server.new_pairing_code,
         )
         overlay.setGeometry(self.centralWidget().rect())
         overlay.show()
@@ -3104,7 +3166,7 @@ class MainWindow(QMainWindow):
 
     def _show_help(self) -> None:
         self._set_toast(
-            "Shortcuts: P start/stop · S snapshot · R record · Esc fullscreen"
+            "Shortcuts: P start/stop · S snapshot · R record · Esc fullscreen/advanced"
         )
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
@@ -3153,7 +3215,6 @@ class MainWindow(QMainWindow):
                 )
 
         local_active = bool(st.get("local_camera_active"))
-        local_source = st.get("local_camera_source")
         local_error = str(st.get("local_camera_error") or "")
         phone_clients = int(st.get("phone_clients") or 0)
         connected = bool(st.get("connected")) or phone_clients > 0
@@ -3222,11 +3283,6 @@ class MainWindow(QMainWindow):
         wifi_addrs = st.get("native_wifi_addrs") or [
             f"127.0.0.1:{self.config.h264_port}"
         ]
-        bt_line = (
-            f"Bluetooth: RFCOMM ch{st.get('bt_channel')} (Listening)"
-            if st.get("bt_active")
-            else f"Bluetooth: Unavailable ({st.get('bt_error') or 'disabled'})"
-        )
         phones = st.get("discovered_phones") or []
         self._wifi_phone_ips = self.connect_card.set_wifi_phones(
             phones, self._confirm_wifi, self._wifi_phone_ips
@@ -3244,15 +3300,29 @@ class MainWindow(QMainWindow):
             else (st.get("active_peer") or "")
         )
         fps = float(st.get("fps") or 0.0)
+        transport = st.get("active_transport") or "None"
+        transport_line = f"{transport} · {tech_peer}" if tech_peer else str(transport)
+        bt_short = (
+            f"RFCOMM ch{st.get('bt_channel')} (listening)"
+            if st.get("bt_active")
+            else "Unavailable"
+        )
         self.tech_card.set_text(
-            f"Transport : {st.get('active_transport') or 'None'} {tech_peer}\n"
-            f"Codec     : {st.get('codec') or 'Idle'} | Decode: {float(st.get('decode_ms') or 0):.1f} ms\n"
-            f"Source    : {src} -> Output: {self.settings.width}x{self.settings.height} | FPS: {fps:.1f}\n"
-            f"Bitrate   : {rx_mbps:.2f} Mbps | Total: {total_mb:.2f} MB | Frames: {st.get('total_frames', 0)}\n"
+            f"Transport : {transport_line}\n"
+            f"Codec     : {st.get('codec') or 'Idle'}\n"
+            f"Decode    : {float(st.get('decode_ms') or 0):.1f} ms\n"
+            f"Source    : {src}\n"
+            f"Output    : {self.settings.width}x{self.settings.height}\n"
+            f"FPS       : {fps:.1f}\n"
+            f"Bitrate   : {rx_mbps:.2f} Mbps\n"
+            f"Total     : {total_mb:.2f} MB\n"
+            f"Frames    : {st.get('total_frames', 0)}\n"
             f"USB       : {st.get('native_usb_addr')}\n"
             f"Wi-Fi     : {wifi_addrs[0]}\n"
-            f"{bt_line}\n"
-            f"Ports     : H.264 :{self.config.h264_port} | Ctrl :{self.config.control_port} | UDP :{self.config.discovery_port}"
+            f"Bluetooth : {bt_short}\n"
+            f"H264 port : {self.config.h264_port}\n"
+            f"Ctrl port : {self.config.control_port}\n"
+            f"UDP port  : {self.config.discovery_port}"
         )
 
     def _apply_view_mode(
@@ -3370,12 +3440,14 @@ class MainWindow(QMainWindow):
         self.action_box.show()
         self.btn_help_top.show()
         self.btn_settings_top.show()
+        measured_fps = float(st.get("fps") or 0.0)
+        fps = measured_fps if measured_fps > 0 else float(self.settings.fps)
+        sw = int(st.get("source_width") or self.settings.width)
+        sh = int(st.get("source_height") or self.settings.height)
         if local_active:
             local_name = self._display_source_name(st.get("local_camera_source"))
-            sw = int(st.get("source_width") or self.settings.width)
-            sh = int(st.get("source_height") or self.settings.height)
             title = "Local camera"
-            subtitle = f"{local_name} · UVC · {sw} × {sh} · {self.settings.fps} fps"
+            subtitle = f"{local_name} · UVC · {sw} × {sh} · {round(fps)} fps"
         else:
             titles = {
                 "video": "Live preview",
@@ -3387,21 +3459,20 @@ class MainWindow(QMainWindow):
             title = titles.get(self._active_nav, "Live preview")
             if is_recording:
                 title = "Overlay editor"
-            if stream_working or connected or self.settings.streaming:
+            if stream_working or phone_clients > 0 or connected:
                 device = self._phone_display_name()
                 transport = str(st.get("active_transport") or "USB")
                 if transport == "TCP":
                     transport = "USB 2.0"
                 elif transport == "Local Camera":
                     transport = "USB"
-                subtitle = (
-                    f"{device} · {transport} · {self.settings.width} × {self.settings.height}"
-                    f" · {self.settings.fps} fps"
-                )
+                subtitle = f"{device} · {transport} · {sw} × {sh} · {round(fps)} fps"
                 if is_recording:
                     subtitle += (
                         f" · recording to {_display_path(self.config.output_dir)}"
                     )
+            elif self.settings.streaming:
+                subtitle = f"{self._phone_display_name()} · connecting..."
             else:
                 subtitle = (
                     "No source connected · choose Sources to connect a phone or camera"
@@ -3432,9 +3503,7 @@ class MainWindow(QMainWindow):
             self.action_layout.addWidget(self.btn_record)
             self.action_layout.addWidget(self.btn_stream)
 
-        fps = float(st.get("fps") or 0.0)
         decode_ms = float(st.get("decode_ms") or 0.0)
-        latency = decode_ms if decode_ms > 0 else (1000.0 / fps if fps > 0 else 0.0)
         self.pill_status.setStyleSheet("")
         self.pill_latency.setStyleSheet("")
         if is_recording:
@@ -3447,19 +3516,29 @@ class MainWindow(QMainWindow):
             self.pill_status.setText("CAM 2")
             self.pill_status.set_variant("PillTeal")
             self.pill_status.show()
-            self.pill_latency.setText(f"● {int(round(latency))} ms")
-            self.pill_latency.set_variant("PillTeal")
-            self.pill_latency.show()
+            if decode_ms > 0:
+                self.pill_latency.setText(f"● {round(decode_ms)} ms")
+                self.pill_latency.set_variant("PillTeal")
+                self.pill_latency.show()
+            else:
+                self.pill_latency.hide()
             self.pill_rec.hide()
-        elif (
-            stream_working or connected or phone_clients > 0 or self.settings.streaming
-        ):
+        elif stream_working or connected:
             self.pill_status.setText("LIVE")
             self.pill_status.set_variant("PillLive")
             self.pill_status.show()
-            self.pill_latency.setText(f"{int(round(latency))} ms")
-            self.pill_latency.set_variant("PillTeal")
-            self.pill_latency.show()
+            if decode_ms > 0:
+                self.pill_latency.setText(f"{round(decode_ms)} ms")
+                self.pill_latency.set_variant("PillTeal")
+                self.pill_latency.show()
+            else:
+                self.pill_latency.hide()
+            self.pill_rec.hide()
+        elif phone_clients > 0 or self.settings.streaming:
+            self.pill_status.setText("CONNECTING")
+            self.pill_status.set_variant("PillIdle")
+            self.pill_status.show()
+            self.pill_latency.hide()
             self.pill_rec.hide()
         else:
             self.pill_status.setText("OFF")
@@ -3489,35 +3568,40 @@ class MainWindow(QMainWindow):
     def _update_kpi(self, st: dict, local_active: bool) -> None:
         fps = float(st.get("fps") or 0.0)
         rx_mbps = float(st.get("rx_kbps") or 0) / 1000.0
-        if rx_mbps <= 0 and (bool(st.get("connected")) or local_active):
-            estimate = self.settings.width * self.settings.height * self.settings.fps
-            rx_mbps = max(0.1, min(20.0, estimate * 0.0004))
         is_recording = bool(st.get("is_recording"))
         rec_duration = float(st.get("recording_duration") or 0.0)
         if local_active:
             sw = int(st.get("source_width") or self.settings.width)
             sh = int(st.get("source_height") or self.settings.height)
-            values = [str(sw), str(sh), f"{fps:.0f}", f"{rx_mbps:.1f}"]
+            values = [
+                str(sw),
+                str(sh),
+                f"{fps:.0f}" if fps > 0 else "—",
+                f"{rx_mbps:.1f}" if rx_mbps > 0 else "—",
+            ]
             labels = ["WIDTH", "HEIGHT", "FPS", "BITRATE"]
         elif is_recording:
-            written_gb = rx_mbps * rec_duration / 8.0 / 1000.0
+            written_gb = "—"
+            rec_file = str(st.get("recording_file") or "")
+            if rec_file:
+                try:
+                    written_gb = f"{Path(rec_file).stat().st_size / 1_000_000_000:.1f}"
+                except OSError:
+                    written_gb = "—"
             values = [
                 _fmt_mmss(rec_duration),
                 _res_tag(self.settings.width, self.settings.height),
-                f"{rx_mbps:.1f}",
-                f"{written_gb:.1f}",
+                f"{rx_mbps:.1f}" if rx_mbps > 0 else "—",
+                written_gb,
             ]
             labels = ["REC TIME", "OUTPUT", "BITRATE", "GB WRITTEN"]
         else:
             decode_ms = float(st.get("decode_ms") or 0.0)
-            latency = decode_ms if decode_ms > 0 else (1000.0 / fps if fps > 0 else 0.0)
             values = [
                 _res_tag(self.settings.width, self.settings.height),
-                f"{fps:.0f}" if fps > 0 else str(self.settings.fps),
-                f"{rx_mbps:.1f}" if rx_mbps > 0 else "0.0",
-                f"{int(round(latency))}"
-                if (st.get("connected") or local_active or self.settings.streaming)
-                else "0",
+                f"{fps:.0f}" if fps > 0 else "—",
+                f"{rx_mbps:.1f}" if rx_mbps > 0 else "—",
+                f"{round(decode_ms)}" if decode_ms > 0 else "—",
             ]
             labels = ["OUTPUT", "FPS", "BITRATE", "LATENCY"]
         for i in range(4):
@@ -3533,12 +3617,7 @@ class MainWindow(QMainWindow):
     ) -> None:
         is_recording = bool(st.get("is_recording"))
         fps = float(st.get("fps") or 0.0)
-        if fps <= 0:
-            fps = float(self.settings.fps)
         rx_mbps = float(st.get("rx_kbps") or 0) / 1000.0
-        if rx_mbps <= 0 and (stream_working or local_active):
-            estimate = self.settings.width * self.settings.height * self.settings.fps
-            rx_mbps = max(0.1, min(20.0, estimate * 0.0004))
         out_w = self.settings.width
         out_h = self.settings.height
         if local_active:
@@ -3546,20 +3625,24 @@ class MainWindow(QMainWindow):
             src_h = int(st.get("source_height") or out_h)
             self.preview.mode = "REC" if is_recording else "CAM 2"
             self.preview.source_text = f"Desk camera · {self._display_source_name(st.get('local_camera_source'))}"
+            meta_bits = []
+            if fps > 0:
+                meta_bits.append(_hud_res(src_w, src_h, fps))
+            if rx_mbps > 0:
+                meta_bits.append(f"{rx_mbps:.1f} Mbps")
             self.preview.meta_text = (
-                f"{_hud_res(src_w, src_h, fps)} · {rx_mbps:.1f} Mbps"
-                if (stream_working or local_active)
-                else ""
+                " · ".join(meta_bits) if (stream_working or local_active) else ""
             )
-        elif stream_working or phone_clients > 0 or self.settings.streaming:
+        elif stream_working:
             self.preview.mode = "REC" if is_recording else "LIVE"
             facing = "Front" if self.settings.facing == "user" else "Back"
-            self.preview.source_text = f"Studio A · {facing} camera"
-            self.preview.meta_text = (
-                f"{_hud_res(out_w, out_h, self.settings.fps)} · {rx_mbps:.1f} Mbps"
-                if (stream_working or phone_clients > 0)
-                else ""
-            )
+            self.preview.source_text = f"{self._phone_display_name()} · {facing} camera"
+            meta_bits = []
+            if fps > 0:
+                meta_bits.append(_hud_res(out_w, out_h, fps))
+            if rx_mbps > 0:
+                meta_bits.append(f"{rx_mbps:.1f} Mbps")
+            self.preview.meta_text = " · ".join(meta_bits)
         else:
             self.preview.mode = "IDLE"
             self.preview.source_text = ""
@@ -3575,16 +3658,6 @@ class MainWindow(QMainWindow):
             )
         else:
             self.preview.timer_text = ""
-        overlay_visible = bool(st.get("is_recording")) or self._active_nav == "overlays"
-        self.preview.show_logo = (
-            self.controls_card.sw_logo.isChecked() and overlay_visible
-        )
-        self.preview.show_frame_border = (
-            self.controls_card.sw_border.isChecked() and overlay_visible
-        )
-        self.preview.show_lower_third = (
-            self.controls_card.sw_lower.isChecked() and overlay_visible
-        )
         self.preview.show_grid = self._grid_on
         self.preview.show_safe_area = self._safe_area_on
         self.preview.update()

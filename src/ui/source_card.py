@@ -2,19 +2,17 @@
 
 from __future__ import annotations
 
-from typing import Any, Callable
+from collections.abc import Callable
 
-from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
     QLineEdit,
-    QPushButton,
     QVBoxLayout,
 )
 
-from .widgets import Icon, IconCombo, IconButton, inner_card, section_label
+from .widgets import IconButton, IconCombo, section_label
 
 SourceChanged = Callable[[int], None]
 Refresh = Callable[[], None]

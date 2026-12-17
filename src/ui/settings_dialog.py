@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import random
-from typing import Any, Callable
+import socket
+import sys
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
 
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QPainter
@@ -24,9 +28,6 @@ from .widgets import (
     Icon,
     IconButton,
     IconCombo,
-    ToggleSwitch,
-    divider,
-    inner_card,
     section_label,
 )
 
@@ -36,6 +37,11 @@ class SettingsOverlay(QWidget):
 
     closed = Signal()
 
+    HEADER_DEFAULT = "Changes apply immediately to the current session. Nothing is sent off this machine."
+    FOOTER_DEFAULT = (
+        "Changes apply to the current session only · not saved between launches"
+    )
+
     def __init__(
         self,
         parent: QWidget,
@@ -43,12 +49,17 @@ class SettingsOverlay(QWidget):
         config: Any,
         last_status: dict,
         on_apply_patch: Callable[[dict], None] | None = None,
+        pairing_code: str | None = None,
+        on_new_pairing_code: Callable[[], str] | None = None,
     ) -> None:
         super().__init__(parent)
         self.settings = settings
         self.config = config
         self.last_status = dict(last_status or {})
         self.on_apply_patch = on_apply_patch
+        self._on_new_pairing_code = on_new_pairing_code
+        self._syncing_form = False
+        self._dyn_labels: dict[str, QLabel] = {}
         self.setObjectName("SettingsOverlay")
         self.setStyleSheet("QWidget#SettingsOverlay { background-color: transparent; }")
         self.setAttribute(Qt.WA_TranslucentBackground, True)
@@ -56,10 +67,10 @@ class SettingsOverlay(QWidget):
         self.setFocusPolicy(Qt.StrongFocus)
         self._nav_buttons: dict[str, tuple[QPushButton, Icon, QLabel, QFrame]] = {}
         self._devices_state = "pairing"
-        self._pairing_phone = "Pixel 8 Pro"
-        self._desktop_name = "Studio Mac mini"
-        self._pairing_code = "482916"
-        self._pairing_seconds = 102
+        self._pairing_phone = "Android phone"
+        self._desktop_name = socket.gethostname()
+        self._pairing_code = pairing_code or f"{random.randint(0, 999999):06d}"
+        self._pairing_seconds = 120
         self._devices_layout: QVBoxLayout | None = None
         self._pairing_timer = QTimer(self)
         self._pairing_timer.setInterval(1000)
@@ -97,6 +108,10 @@ class SettingsOverlay(QWidget):
             self.close_overlay()
         super().mousePressEvent(event)
 
+    def showEvent(self, event: Any) -> None:
+        self._sync_from_state()
+        super().showEvent(event)
+
     def close_overlay(self) -> None:
         self.closed.emit()
         self.hide()
@@ -122,9 +137,7 @@ class SettingsOverlay(QWidget):
         title_col.setSpacing(4)
         title = QLabel("Settings")
         title.setStyleSheet("color: #f4f7fb; font-size: 20px; font-weight: 700;")
-        self.header_subtitle = QLabel(
-            "Changes apply immediately and save automatically. Nothing is sent off this machine."
-        )
+        self.header_subtitle = QLabel(self.HEADER_DEFAULT)
         self.header_subtitle.setStyleSheet("color: #aab4c4; font-size: 10px;")
         title_col.addWidget(title)
         title_col.addWidget(self.header_subtitle)
@@ -166,66 +179,58 @@ class SettingsOverlay(QWidget):
         self.pages.setStyleSheet("QStackedWidget { background: transparent; }")
         self.pages.addWidget(self._build_general_page())
         self.pages.addWidget(
-            self._simple_page(
+            self._dynamic_page(
                 "CAPTURE",
-                "Capture defaults",
-                "These defaults apply to new sessions and can be overridden per source.",
+                "Capture settings",
+                "Live values for the current source and output. Change resolution and frame rate under General.",
                 (
-                    ("Preferred resolution", "1920 × 1080"),
-                    ("Preferred frame rate", "30 fps"),
-                    ("Encoder", "H.264 hardware (MediaCodec)"),
-                    ("Local capture backend", "OpenCV / UVC"),
+                    ("capture_resolution", "Output resolution"),
+                    ("capture_fps", "Output frame rate"),
+                    ("capture_encoder", "Phone encoder"),
+                    ("capture_local_backend", "Local capture backend"),
+                    ("capture_output", "Virtual camera output"),
                 ),
             )
         )
         self.pages.addWidget(
-            self._simple_page(
+            self._dynamic_page(
                 "VIRTUAL CAMERA",
                 "Virtual camera",
-                "LKam publishes directly to the operating system virtual camera.",
+                "LKam publishes processed frames directly to the operating system virtual camera.",
                 (
-                    (
-                        "Device",
-                        str(
-                            self.last_status.get("vcam_device") or "LKam Virtual Camera"
-                        ),
-                    ),
-                    (
-                        "Status",
-                        "Active"
-                        if self.last_status.get("vcam_active")
-                        else "Not publishing",
-                    ),
-                    ("Format", "YUYV / RGB 30 fps"),
-                    ("Start with system", "On"),
+                    ("vcam_device", "Device"),
+                    ("vcam_status", "Status"),
+                    ("vcam_format", "Format"),
+                    ("vcam_autostart", "Start with system"),
                 ),
             )
         )
         self.pages.addWidget(
-            self._simple_page(
+            self._dynamic_page(
                 "OVERLAYS",
-                "Overlay defaults",
-                "Choose what is drawn by default on new sessions.",
+                "Overlay output",
+                "These values come from the Overlays tab and are composited into the virtual camera, snapshots, and recordings.",
                 (
-                    ("Timestamp", "On"),
-                    ("Logo", "On"),
-                    ("Frame border", "On"),
-                    ("Lower third", "Off"),
-                    ("Privacy blur", "Off"),
+                    ("overlay_timestamp", "Timestamp"),
+                    ("overlay_logo", "Logo"),
+                    ("overlay_frame_border", "Frame border"),
+                    ("overlay_lower_third", "Lower third"),
+                    ("overlay_privacy_blur", "Privacy blur"),
+                    ("overlay_text", "Custom text"),
                 ),
             )
         )
         self.pages.addWidget(self._build_devices_page())
         self.pages.addWidget(
-            self._simple_page(
+            self._dynamic_page(
                 "PRIVACY",
                 "Privacy",
                 "Everything stays on this machine. Nothing is uploaded or sent off device.",
                 (
-                    ("Phone camera stream", "Direct peer-to-peer or USB ADB"),
-                    ("Recordings", str(self.config.output_dir)),
-                    ("Cloud sync", "Off"),
-                    ("Telemetry", "Local only"),
+                    ("privacy_transport", "Phone camera stream"),
+                    ("privacy_recordings", "Output folder"),
+                    ("privacy_cloud", "Cloud sync"),
+                    ("privacy_telemetry", "Telemetry"),
                 ),
             )
         )
@@ -247,6 +252,7 @@ class SettingsOverlay(QWidget):
         )
         body.addWidget(self.pages, stretch=1)
         lay.addLayout(body, stretch=1)
+        self._sync_from_state()
 
         line2 = QFrame()
         line2.setFixedHeight(1)
@@ -256,9 +262,7 @@ class SettingsOverlay(QWidget):
         footer.setFixedHeight(64)
         f_lay = QHBoxLayout(footer)
         f_lay.setContentsMargins(24, 0, 20, 0)
-        self.footer_note = QLabel(
-            "All changes save automatically · last saved 2 minutes ago"
-        )
+        self.footer_note = QLabel(self.FOOTER_DEFAULT)
         self.footer_note.setStyleSheet("color: #6b7688; font-size: 9px;")
         f_lay.addWidget(self.footer_note)
         f_lay.addStretch()
@@ -301,15 +305,14 @@ class SettingsOverlay(QWidget):
 
     def _select_nav(self, key: str) -> None:
         if key != "devices" and hasattr(self, "header_subtitle"):
-            self.header_subtitle.setText(
-                "Changes apply immediately and save automatically. Nothing is sent off this machine."
-            )
-            self.footer_note.setText(
-                "All changes save automatically · last saved 2 minutes ago"
-            )
+            self.header_subtitle.setText(self.HEADER_DEFAULT)
+            self.footer_note.setText(self.FOOTER_DEFAULT)
             self._pairing_timer.stop()
         if key == "devices" and self._devices_layout is not None:
+            self._sync_from_state()
             self._render_devices_page()
+        else:
+            self._sync_from_state()
         order = [
             "general",
             "capture",
@@ -398,24 +401,6 @@ class SettingsOverlay(QWidget):
         lay.addLayout(appearance)
         lay.addSpacing(22)
 
-        lay.addWidget(section_label("STARTUP"))
-        lay.addSpacing(4)
-        self.sw_launch_min = self._setting_toggle_row(
-            "Launch minimised at login",
-            "Starts in the tray so the virtual camera is ready.",
-            True,
-        )
-        lay.addWidget(self.sw_launch_min["row"])
-        lay.addWidget(divider())
-        self.sw_reopen = self._setting_toggle_row(
-            "Reopen the last session",
-            "Restores the source, resolution and overlays.",
-            True,
-        )
-        lay.addWidget(self.sw_reopen["row"])
-        lay.addWidget(divider())
-        lay.addSpacing(12)
-
         lay.addWidget(section_label("CAPTURE DEFAULTS"))
         lay.addSpacing(12)
         defaults = QVBoxLayout()
@@ -435,7 +420,6 @@ class SettingsOverlay(QWidget):
             ("640 × 360", (640, 360)),
         ):
             self.cmb_default_res.addItem(label, data)
-        self.cmb_default_res.setCurrentIndex(0)
         self.cmb_default_res.currentIndexChanged.connect(self._apply_defaults)
         res_row.addWidget(self.cmb_default_res)
         defaults.addLayout(res_row)
@@ -448,19 +432,18 @@ class SettingsOverlay(QWidget):
         self.cmb_default_fps = IconCombo()
         self.cmb_default_fps.setFixedSize(300, 32)
         for label, data in (
-            ("30 fps · MJPEG", 30),
-            ("30 fps · H.264", 30),
-            ("24 fps · MJPEG", 24),
-            ("15 fps · MJPEG", 15),
+            ("30 fps", 30),
+            ("24 fps", 24),
+            ("15 fps", 15),
+            ("60 fps", 60),
         ):
             self.cmb_default_fps.addItem(label, data)
-        self.cmb_default_fps.setCurrentIndex(0)
         self.cmb_default_fps.currentIndexChanged.connect(self._apply_defaults)
         fps_row.addWidget(self.cmb_default_fps)
         defaults.addLayout(fps_row)
 
         folder_row = QHBoxLayout()
-        folder_lbl = QLabel("Snapshot folder")
+        folder_lbl = QLabel("Output folder")
         folder_lbl.setStyleSheet("color: #aab4c4; font-size: 11px;")
         folder_row.addWidget(folder_lbl)
         folder_row.addStretch()
@@ -470,7 +453,11 @@ class SettingsOverlay(QWidget):
         fb_lay = QHBoxLayout(folder_box)
         fb_lay.setContentsMargins(11, 0, 8, 0)
         fb_lay.setSpacing(6)
-        self.txt_snapshot_folder = QLineEdit("~/Pictures/LKam")
+        self.txt_snapshot_folder = QLineEdit()
+        self.txt_snapshot_folder.setReadOnly(True)
+        self.txt_snapshot_folder.setToolTip(
+            "Set with --output-dir when launching LKam."
+        )
         self.txt_snapshot_folder.setStyleSheet(
             "QLineEdit { background: transparent; border: none; padding: 0px;"
             " color: #f4f7fb; font-size: 11px; }"
@@ -483,27 +470,70 @@ class SettingsOverlay(QWidget):
         lay.addStretch()
         return page
 
-    def _setting_toggle_row(self, title: str, subtitle: str, checked: bool) -> dict:
-        row = QWidget()
-        row.setFixedHeight(62)
-        lay = QHBoxLayout(row)
-        lay.setContentsMargins(0, 8, 0, 8)
-        col = QVBoxLayout()
-        col.setContentsMargins(0, 0, 0, 0)
-        col.setSpacing(2)
-        t = QLabel(title)
-        t.setStyleSheet("color: #f4f7fb; font-size: 11px; font-weight: 600;")
-        s = QLabel(subtitle)
-        s.setStyleSheet("color: #aab4c4; font-size: 9px;")
-        col.addWidget(t)
-        col.addWidget(s)
-        lay.addLayout(col, stretch=1)
-        sw = ToggleSwitch(checked)
-        lay.addWidget(sw)
-        return {"row": row, "switch": sw}
+    def _sync_from_state(self) -> None:
+        if not hasattr(self, "cmb_default_res"):
+            return
+        s = self.settings
+        self._syncing_form = True
+        try:
+            res_index = -1
+            for i in range(self.cmb_default_res.count()):
+                if self.cmb_default_res.itemData(i) == (s.width, s.height):
+                    res_index = i
+                    break
+            if res_index < 0:
+                self.cmb_default_res.addItem(
+                    f"{s.width} × {s.height}", (s.width, s.height)
+                )
+                res_index = self.cmb_default_res.count() - 1
+            self.cmb_default_res.setCurrentIndex(res_index)
+            fps_index = -1
+            for i in range(self.cmb_default_fps.count()):
+                if self.cmb_default_fps.itemData(i) == s.fps:
+                    fps_index = i
+                    break
+            if fps_index < 0:
+                self.cmb_default_fps.addItem(f"{s.fps} fps", s.fps)
+                fps_index = self.cmb_default_fps.count() - 1
+            self.cmb_default_fps.setCurrentIndex(fps_index)
+            output_dir = str(Path(self.config.output_dir).expanduser())
+            self.txt_snapshot_folder.setText(output_dir)
+            values = {
+                "capture_resolution": f"{s.width} × {s.height}",
+                "capture_fps": f"{s.fps} fps",
+                "capture_encoder": "H.264 (MediaCodec)",
+                "capture_local_backend": "OpenCV / UVC",
+                "capture_output": f"{s.width} × {s.height} @ {s.fps} fps",
+                "vcam_device": str(
+                    self.last_status.get("vcam_device")
+                    or self.config.vcam_device
+                    or "LKam Virtual Camera"
+                ),
+                "vcam_status": "Publishing"
+                if self.last_status.get("vcam_active")
+                else "Not publishing",
+                "vcam_format": "Media Foundation (Windows)"
+                if sys.platform.startswith("win")
+                else "V4L2 YUYV (Linux)",
+                "vcam_autostart": "Not supported",
+                "overlay_timestamp": "On" if s.overlay_timestamp else "Off",
+                "overlay_logo": "On" if s.overlay_logo else "Off",
+                "overlay_frame_border": "On" if s.overlay_frame_border else "Off",
+                "overlay_lower_third": "On" if s.overlay_lower_third else "Off",
+                "overlay_privacy_blur": "On" if s.privacy_blur else "Off",
+                "overlay_text": s.overlay_text or "None",
+                "privacy_transport": "Direct peer-to-peer or USB ADB",
+                "privacy_recordings": output_dir,
+                "privacy_cloud": "Off",
+                "privacy_telemetry": "Local only",
+            }
+            for key, label in self._dyn_labels.items():
+                label.setText(values.get(key, ""))
+        finally:
+            self._syncing_form = False
 
     def _apply_defaults(self) -> None:
-        if self.on_apply_patch is None:
+        if self._syncing_form or self.on_apply_patch is None:
             return
         res = self.cmb_default_res.currentData()
         fps = self.cmb_default_fps.currentData()
@@ -515,8 +545,50 @@ class SettingsOverlay(QWidget):
             patch["fps"] = fps
         if patch:
             self.on_apply_patch(patch)
+            self._sync_from_state()
 
     # -- simple pages -------------------------------------------------------
+
+    def _dynamic_page(
+        self,
+        section: str,
+        title: str,
+        subtitle: str,
+        rows: tuple[tuple[str, str], ...],
+    ) -> QWidget:
+        page = QWidget()
+        page.setObjectName("Page")
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(32, 18, 28, 16)
+        lay.setSpacing(10)
+        lay.addWidget(section_label(section))
+        heading = QLabel(title)
+        heading.setStyleSheet("color: #f4f7fb; font-size: 16px; font-weight: 600;")
+        lay.addWidget(heading)
+        sub = QLabel(subtitle)
+        sub.setStyleSheet("color: #aab4c4; font-size: 10px;")
+        sub.setWordWrap(True)
+        lay.addWidget(sub)
+        lay.addSpacing(6)
+        for key, label_text in rows:
+            row = QFrame()
+            row.setObjectName("InnerCard")
+            row.setFixedHeight(48)
+            r_lay = QHBoxLayout(row)
+            r_lay.setContentsMargins(14, 0, 14, 0)
+            k = QLabel(label_text)
+            k.setStyleSheet("color: #aab4c4; font-size: 11px;")
+            v = QLabel("")
+            self._dyn_labels[key] = v
+            v.setStyleSheet("color: #f4f7fb; font-size: 10px; font-weight: 600;")
+            v.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            v.setWordWrap(True)
+            r_lay.addWidget(k)
+            r_lay.addStretch()
+            r_lay.addWidget(v, stretch=1)
+            lay.addWidget(row)
+        lay.addStretch()
+        return page
 
     def _simple_page(
         self,
@@ -572,11 +644,14 @@ class SettingsOverlay(QWidget):
         if phone_name:
             self._pairing_phone = phone_name
         if state == "pairing":
-            self._pairing_seconds = 102
+            self._pairing_seconds = 120
         self._select_nav("devices")
 
     def _regenerate_code(self) -> None:
-        self._pairing_code = f"{random.randint(0, 999999):06d}"
+        if self._on_new_pairing_code is not None:
+            self._pairing_code = self._on_new_pairing_code()
+        else:
+            self._pairing_code = f"{random.randint(0, 999999):06d}"
         self._pairing_seconds = 120
 
     def _tick_pairing(self) -> None:
@@ -739,7 +814,7 @@ class SettingsOverlay(QWidget):
         heading.setStyleSheet("color: #f4f7fb; font-size: 16px; font-weight: 600;")
         lay.addWidget(heading)
         sub = QLabel(
-            f"{self._pairing_phone} is paired over Wi-Fi. Entering the PIN did not start a session."
+            f"{self._pairing_phone} is paired over Wi-Fi. Entering the code did not start a session."
         )
         sub.setStyleSheet("color: #aab4c4; font-size: 10px;")
         sub.setWordWrap(True)
@@ -765,7 +840,7 @@ class SettingsOverlay(QWidget):
         name.setStyleSheet(
             "color: #f4f7fb; font-size: 15px; font-weight: 600; border: none; background: transparent;"
         )
-        detail = QLabel("Wi-Fi · 720p ceiling")
+        detail = QLabel("Wi-Fi · defaults to 720p")
         detail.setStyleSheet(
             "color: #aab4c4; font-size: 9px; border: none; background: transparent;"
         )
@@ -818,7 +893,7 @@ class SettingsOverlay(QWidget):
         i_top.addStretch()
         i_lay.addLayout(i_top)
         ib = QLabel(
-            "The phone now shows Linked with a separate Start sharing button. Sharing begins only when the phone taps it; the PIN only completed pairing."
+            "The phone now shows Linked with a separate Start sharing button. Sharing begins only when the phone taps it; the code only completed pairing."
         )
         ib.setStyleSheet("color: #aab4c4; font-size: 9px;")
         ib.setWordWrap(True)

@@ -557,6 +557,3 @@ QDialog {{
     background-color: {BG};
 }}
 """
-
-# Legacy alias used by older imports and external scripts.
-DARK_STYLE = DARK_STYLE

@@ -132,7 +132,7 @@ class TestH264Receiver(unittest.TestCase):
                             if client.recv(1) == b"":
                                 closed = True
                                 break
-                        except socket.timeout:
+                        except TimeoutError:
                             continue
                         except OSError:
                             closed = True

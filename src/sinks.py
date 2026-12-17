@@ -8,6 +8,7 @@ pipeline remains the single synchronization point.
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import time
 from pathlib import Path
@@ -24,6 +25,16 @@ try:
     import pyvirtualcam  # type: ignore
 except ImportError:  # pragma: no cover - handled gracefully at runtime
     pyvirtualcam = None
+
+_SINK_ERRORS: tuple[type[Exception], ...] = (
+    AttributeError,
+    OSError,
+    RuntimeError,
+    TypeError,
+    ValueError,
+)
+if cv2 is not None and hasattr(cv2, "error"):
+    _SINK_ERRORS = (*_SINK_ERRORS, cv2.error)
 
 
 class VCamSink:
@@ -79,7 +90,7 @@ class VCamSink:
             self.vcam_active = True
             self.vcam_device_name = getattr(self._vcam, "device", "Virtual Camera")
             self.vcam_error = ""
-        except Exception:  # pragma: no cover - depends on OS virtual cam driver
+        except _SINK_ERRORS:  # pragma: no cover - depends on OS virtual cam driver
             self._vcam = None
             self._vcam_size = None
             self.vcam_active = False
@@ -98,7 +109,7 @@ class VCamSink:
             return
         try:
             self._vcam.send(frame_rgb)
-        except Exception as exc:  # pragma: no cover - driver-dependent
+        except _SINK_ERRORS as exc:  # pragma: no cover - driver-dependent
             self.vcam_error = str(exc)
             self.close()
             self._vcam_failed_spec = (*size, fps)
@@ -106,10 +117,8 @@ class VCamSink:
 
     def close(self) -> None:
         if self._vcam is not None:
-            try:
+            with contextlib.suppress(_SINK_ERRORS):
                 self._vcam.close()
-            except Exception:
-                pass
         self._vcam = None
         self._vcam_size = None
         self.vcam_active = False
@@ -160,10 +169,8 @@ class Mp4Recorder:
         if not self.is_recording:
             return None
         if self._recorder is not None:
-            try:
+            with contextlib.suppress(_SINK_ERRORS):
                 self._recorder.release()
-            except Exception:
-                pass
         finished_path = self.recording_path
         self._recorder = None
         self._recorder_size = None

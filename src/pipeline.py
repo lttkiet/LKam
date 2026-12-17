@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import threading
 import time
 from collections import deque
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from . import transforms
 from .config import AppConfig, StreamSettings
@@ -27,6 +29,16 @@ try:
 except ImportError:  # pragma: no cover - handled gracefully at runtime
     VirtualCamera = None  # type: ignore
     VirtualCameraError = RuntimeError  # type: ignore
+
+_BACKEND_ERRORS: tuple[type[Exception], ...] = (
+    AttributeError,
+    OSError,
+    RuntimeError,
+    TypeError,
+    ValueError,
+)
+if cv2 is not None and hasattr(cv2, "error"):
+    _BACKEND_ERRORS = (*_BACKEND_ERRORS, cv2.error)
 
 
 class FramePipeline:
@@ -111,7 +123,7 @@ class FramePipeline:
         self._face_detector_checked = True
         try:
             self._face_detector = ScrfdFaceDetector()
-        except Exception:
+        except _BACKEND_ERRORS:
             self._face_detector = None
         return self._face_detector
 
@@ -150,7 +162,7 @@ class FramePipeline:
             return None
         try:
             return detector.detect_closest(frame_bgr)
-        except Exception:
+        except _BACKEND_ERRORS:
             return None
 
     def _update_focus_face(
@@ -305,7 +317,7 @@ class FramePipeline:
             return (width, height, fps)
         try:
             return VirtualCamera.output_spec(width, height, fps)
-        except Exception:
+        except _BACKEND_ERRORS:
             return (width, height, fps)
 
     def _ensure_vcam(self, width: int, height: int, fps: int) -> None:
@@ -339,7 +351,7 @@ class FramePipeline:
 
         try:
             vcam = VirtualCamera(**kwargs)
-        except Exception as exc:  # pragma: no cover - depends on OS virtual cam driver
+        except _BACKEND_ERRORS as exc:  # pragma: no cover - depends on OS virtual cam driver
             self._vcam = None
             self._vcam_size = None
             self._vcam_failed_spec = target_spec
@@ -361,10 +373,8 @@ class FramePipeline:
     def _close_vcam(self) -> None:
         vcam = self._vcam
         if vcam is not None:
-            try:
+            with contextlib.suppress(_BACKEND_ERRORS):
                 vcam.close()
-            except Exception:
-                pass
         self._vcam = None
         self._vcam_size = None
         with self._lock:
@@ -389,15 +399,117 @@ class FramePipeline:
         if h <= 0 or w <= 0:
             return frame_bgr
         x, y, bw, bh = box
-        x1 = int(round(x * w))
-        y1 = int(round(y * h))
-        x2 = int(round((x + bw) * w))
-        y2 = int(round((y + bh) * h))
-        thickness = max(2, int(round(min(w, h) * 0.006)))
+        x1 = round(x * w)
+        y1 = round(y * h)
+        x2 = round((x + bw) * w)
+        y2 = round((y + bh) * h)
+        thickness = max(2, round(min(w, h) * 0.006))
         color = (0, 255, 0)
         preview = frame_bgr.copy()
         cv2.rectangle(preview, (x1, y1), (x2, y2), color, thickness)
         return preview
+
+    def _apply_style_overlays(self, frame_bgr: Any) -> Any:
+        s = self.settings
+        h, w = frame_bgr.shape[:2]
+        if h <= 0 or w <= 0:
+            return frame_bgr
+        if s.denoise:
+            frame_bgr = cv2.bilateralFilter(frame_bgr, 5, 40, 40)
+        if s.privacy_blur:
+            sigma = max(4.0, min(w, h) * 0.04)
+            frame_bgr = cv2.GaussianBlur(frame_bgr, (0, 0), sigma)
+        margin = max(8, round(min(w, h) * 0.025))
+        if s.overlay_frame_border:
+            thickness = max(1, round(min(w, h) * 0.004))
+            color = (193, 227, 79)
+            cv2.rectangle(
+                frame_bgr,
+                (margin, margin),
+                (w - margin - 1, h - margin - 1),
+                color,
+                thickness,
+            )
+        if s.overlay_logo:
+            radius = max(10, round(min(w, h) * 0.035))
+            cx = w - margin - radius
+            cy = margin + radius
+            cv2.circle(frame_bgr, (cx, cy), radius, (15, 10, 8), -1)
+            cv2.circle(
+                frame_bgr, (cx, cy), radius, (193, 227, 79), max(1, radius // 10)
+            )
+            scale = max(0.35, radius / 36.0)
+            (tw, th), _ = cv2.getTextSize("LK", cv2.FONT_HERSHEY_SIMPLEX, scale, 2)
+            cv2.putText(
+                frame_bgr,
+                "LK",
+                (cx - tw // 2, cy + th // 2),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                scale,
+                (193, 227, 79),
+                2,
+                cv2.LINE_AA,
+            )
+        if s.overlay_timestamp:
+            stamp = dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            scale = max(0.4, min(1.0, w / 1400.0))
+            thickness = max(1, round(scale * 2))
+            (tw, th), baseline = cv2.getTextSize(
+                stamp, cv2.FONT_HERSHEY_SIMPLEX, scale, thickness
+            )
+            x = margin
+            y = margin + th + baseline
+            cv2.putText(
+                frame_bgr,
+                stamp,
+                (x + 1, y + 1),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                scale,
+                (0, 0, 0),
+                thickness + 1,
+                cv2.LINE_AA,
+            )
+            cv2.putText(
+                frame_bgr,
+                stamp,
+                (x, y),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                scale,
+                (255, 255, 255),
+                thickness,
+                cv2.LINE_AA,
+            )
+        if s.overlay_lower_third:
+            bar_h = max(34, round(h * 0.12))
+            bar_w = min(w - 2 * margin, max(220, round(w * 0.42)))
+            x1 = margin
+            y2 = h - margin
+            y1 = y2 - bar_h
+            x2 = x1 + bar_w
+            cv2.rectangle(frame_bgr, (x1, y1), (x2, y2), (15, 10, 8), -1)
+            title_scale = max(0.45, min(1.1, w / 1100.0))
+            sub_scale = max(0.35, title_scale * 0.75)
+            cv2.putText(
+                frame_bgr,
+                "LKam",
+                (x1 + margin // 2, y1 + bar_h // 2),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                title_scale,
+                (244, 247, 251),
+                max(1, round(title_scale * 2)),
+                cv2.LINE_AA,
+            )
+            cv2.putText(
+                frame_bgr,
+                "Camera feed",
+                (x1 + margin // 2, y1 + bar_h - max(6, bar_h // 6)),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                sub_scale,
+                (196, 180, 170),
+                1,
+                cv2.LINE_AA,
+            )
+        return frame_bgr
 
     def _apply_overlay(self, frame_bgr: Any) -> Any:
         text = self.settings.overlay_text.strip()
@@ -411,11 +523,11 @@ class FramePipeline:
         if h <= 0 or w <= 0:
             return frame_bgr
         font = cv2.FONT_HERSHEY_SIMPLEX
-        margin = max(10, int(round(min(w, h) * 0.025)))
+        margin = max(10, round(min(w, h) * 0.025))
         scale = max(0.4, min(1.6, w / 1000.0))
         while True:
-            thickness = max(1, int(round(scale * 2)))
-            shadow_offset = max(1, int(round(scale * 1.5)))
+            thickness = max(1, round(scale * 2))
+            shadow_offset = max(1, round(scale * 1.5))
             padding = margin + thickness + shadow_offset + 2
             max_w = max(1, w - 2 * padding)
             max_h = max(1, h - 2 * padding)
@@ -434,7 +546,7 @@ class FramePipeline:
                         current = word
                 lines.append(current)
             metrics = [cv2.getTextSize(line, font, scale, thickness) for line in lines]
-            gap = max(2, int(round(scale * 6)))
+            gap = max(2, round(scale * 6))
             text_w = max((m[0][0] for m in metrics), default=0)
             total_h = sum(m[0][1] + m[1] for m in metrics) + gap * (len(metrics) - 1)
             if scale <= 0.1 or (text_w <= max_w and total_h <= max_h):
@@ -523,6 +635,7 @@ class FramePipeline:
             self.source_width = int(sw)
             self.source_height = int(sh)
         frame_bgr = self._apply_transforms(frame_bgr)
+        frame_bgr = self._apply_style_overlays(frame_bgr)
         frame_bgr = self._apply_overlay(frame_bgr)
         h, w = frame_bgr.shape[:2]
 
@@ -530,7 +643,7 @@ class FramePipeline:
         if self._vcam is not None:
             try:
                 self._vcam.send(frame_bgr)
-            except Exception as exc:
+            except _BACKEND_ERRORS as exc:
                 self._close_vcam()
                 with self._lock:
                     self.vcam_error = str(exc)
@@ -587,6 +700,12 @@ class FramePipeline:
             or s.grayscale
             or s.framing != "fit"
             or bool(s.overlay_text.strip())
+            or s.overlay_timestamp
+            or s.overlay_logo
+            or s.overlay_frame_border
+            or s.overlay_lower_third
+            or s.privacy_blur
+            or s.denoise
         )
 
     def process_bgr(self, frame_bgr: Any, encode_preview: bool = True) -> bytes:
@@ -648,10 +767,9 @@ class FramePipeline:
         """Start recording the processed stream to an MP4 file."""
         if cv2 is None:
             raise RuntimeError("opencv-python is required for recording")
-        with self._process_lock:
-            with self._lock:
-                if self.is_recording and self.recording_path is not None:
-                    return self.recording_path
+        with self._process_lock, self._lock:
+            if self.is_recording and self.recording_path is not None:
+                return self.recording_path
         size = (self.settings.width, self.settings.height)
         if self._recorder is None:
             self._recorder = Mp4Recorder()
@@ -667,10 +785,9 @@ class FramePipeline:
 
     def stop_recording(self) -> Path | None:
         """Stop an active recording and finalize the MP4 file."""
-        with self._process_lock:
-            with self._lock:
-                if not self.is_recording:
-                    return None
+        with self._process_lock, self._lock:
+            if not self.is_recording:
+                return None
         finished_path = None
         if self._recorder is not None:
             finished_path = self._recorder.stop()

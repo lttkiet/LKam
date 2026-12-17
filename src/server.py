@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from typing import Callable
+import secrets
+from collections.abc import Callable
 
 from . import adb
 from .config import AppConfig, StreamSettings
@@ -26,6 +27,7 @@ class WebcamServer:
         self._discovery: DiscoveryService | None = None
         self._local_camera = LocalCameraSource(pipeline)
         self._phone_capabilities: dict = {"resolutions": [], "fps": []}
+        self._fallback_pairing_code = f"{secrets.randbelow(1000000):06d}"
         self.on_remote_settings: Callable[[dict], None] | None = None
         pipeline.on_focus_command = self._on_focus_command
 
@@ -137,6 +139,17 @@ class WebcamServer:
         if self._discovery is None:
             return False
         return self._discovery.approve_phone(ip)
+
+    def new_pairing_code(self) -> str:
+        if self._discovery is None:
+            self._fallback_pairing_code = f"{secrets.randbelow(1000000):06d}"
+            return self._fallback_pairing_code
+        return self._discovery.new_pairing_code()
+
+    def pairing_code(self) -> str:
+        if self._discovery is None:
+            return self._fallback_pairing_code
+        return self._discovery.pairing_code()
 
     def get_full_status(self) -> dict:
         """Return full status dict including transport, ports, and discovered Wi-Fi phones."""

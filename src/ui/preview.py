@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Optional
+from typing import Any
 
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import (
@@ -37,7 +37,7 @@ class PreviewLabel(QWidget):
         self.settings = settings
         self.setMinimumSize(320, 220)
         self.setMouseTracking(True)
-        self._pixmap: Optional[QPixmap] = None
+        self._pixmap: QPixmap | None = None
         self._dragging = False
         self._start_pos: QPointF | None = None
         self._start_zx = 0.5
@@ -53,10 +53,6 @@ class PreviewLabel(QWidget):
         self.source_text = ""
         self.show_grid = False
         self.show_safe_area = False
-        self.show_logo = True
-        self.show_frame_border = False
-        self.show_lower_third = False
-        self.privacy_blur = False
         self.recording = False
 
     # -- data ---------------------------------------------------------------
@@ -86,9 +82,7 @@ class PreviewLabel(QWidget):
     def update_cursor(self) -> None:
         if self._dragging:
             self.setCursor(Qt.ClosedHandCursor)
-        elif self._hover_button:
-            self.setCursor(Qt.PointingHandCursor)
-        elif self._pixmap is None or self._pixmap.isNull():
+        elif self._hover_button or self._pixmap is None or self._pixmap.isNull():
             self.setCursor(Qt.PointingHandCursor)
         elif self.settings.zoom > 1.01:
             self.setCursor(Qt.OpenHandCursor)
@@ -136,40 +130,6 @@ class PreviewLabel(QWidget):
             p.setPen(pen)
             p.setBrush(Qt.NoBrush)
             p.drawRoundedRect(rect.adjusted(28, 28, -28, -28), 6, 6)
-
-        if self.show_frame_border:
-            pen = QPen(QColor(79, 227, 193, 190), 1.2)
-            p.setPen(pen)
-            p.setBrush(Qt.NoBrush)
-            p.drawRoundedRect(rect.adjusted(10, 10, -10, -10), 8, 8)
-
-        if self.show_logo:
-            self._paint_logo(p, rect)
-
-        if self.show_lower_third:
-            lower = QRectF(rect.left() + 24, rect.bottom() - 124, 300, 56)
-            p.setPen(Qt.NoPen)
-            p.setBrush(QColor(8, 10, 15, 170))
-            p.drawRoundedRect(lower, 6, 6)
-            p.setPen(QColor("#f4f7fb"))
-            f = QFont("Inter", 9)
-            f.setPixelSize(12)
-            f.setWeight(QFont.DemiBold)
-            p.setFont(f)
-            p.drawText(
-                lower.adjusted(14, 8, -10, -22),
-                Qt.AlignLeft | Qt.AlignVCenter,
-                "Studio A",
-            )
-            p.setPen(QColor("#aab4c4"))
-            f.setPixelSize(9)
-            f.setWeight(QFont.Normal)
-            p.setFont(f)
-            p.drawText(
-                lower.adjusted(14, 26, -10, -6),
-                Qt.AlignLeft | Qt.AlignVCenter,
-                "LKam camera",
-            )
 
         self._paint_hud(p, rect)
         p.end()
@@ -234,19 +194,6 @@ class PreviewLabel(QWidget):
             subtitle,
         )
 
-    def _paint_logo(self, p: QPainter, rect: QRectF) -> None:
-        cx = rect.right() - 54
-        cy = rect.top() + 50
-        p.setPen(QPen(QColor("#4fe3c1"), 1.3))
-        p.setBrush(QColor(8, 10, 15, 190))
-        p.drawEllipse(QPointF(cx, cy), 20, 20)
-        f = QFont("Inter", 8)
-        f.setPixelSize(10)
-        f.setWeight(QFont.DemiBold)
-        p.setFont(f)
-        p.setPen(QColor("#4fe3c1"))
-        p.drawText(QRectF(cx - 20, cy - 20, 40, 40), Qt.AlignCenter, "LK")
-
     def _paint_hud(self, p: QPainter, rect: QRectF) -> None:
         # top-left status pill + timer
         pill = QRectF(rect.left() + 16, rect.top() + 16, 88, 24)
@@ -308,10 +255,18 @@ class PreviewLabel(QWidget):
             f4.setPixelSize(11)
             f4.setWeight(QFont.DemiBold)
             p.setFont(f4)
+            source_rect = QRectF(
+                rect.left() + 16,
+                rect.top() + 48,
+                max(140.0, rect.width() - 32),
+                20,
+            )
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(8, 10, 15, 170))
+            p.drawRoundedRect(source_rect, 6, 6)
             p.setPen(QColor("#f4f7fb"))
-            y = rect.bottom() - (48 if self._pixmap is not None else 25)
             p.drawText(
-                QRectF(rect.left() + 20, y, rect.width() - 160, 18),
+                source_rect.adjusted(10, 0, -10, 0),
                 Qt.AlignLeft | Qt.AlignVCenter,
                 self.source_text,
             )

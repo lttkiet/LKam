@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-from typing import Any, Callable
+from collections.abc import Callable
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QButtonGroup,
-    QFileDialog,
     QFrame,
     QGridLayout,
     QHBoxLayout,
@@ -28,7 +27,6 @@ from .widgets import (
     LabeledSlider,
     ToggleSwitch,
     divider,
-    inner_card,
     section_label,
 )
 
@@ -150,18 +148,9 @@ class ControlsCard(QFrame):
         self.get_settings = get_settings
         self.on_apply_patch = on_apply_patch
         self._window_syncing = lambda: False
-        self.on_ui_flags_changed: Callable[[], None] | None = None
         self._active_tab = "camera"
         self._active_preset = "neutral"
         self._top_updating = False
-
-        self.implicit_overlay_enabled = True
-        self.logo_enabled = True
-        self.frame_border_enabled = True
-        self.lower_third_enabled = False
-        self.privacy_blur_enabled = False
-        self.denoise_enabled = True
-        self.apply_to_recordings_enabled = True
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -243,10 +232,6 @@ class ControlsCard(QFrame):
 
     def _patch(self, patch: dict) -> None:
         self.on_apply_patch(patch)
-
-    def _emit_ui_flags(self) -> None:
-        if self.on_ui_flags_changed is not None:
-            self.on_ui_flags_changed()
 
     def set_tab(self, key: str, emit: bool = True) -> None:
         if key not in self.tab_buttons:
@@ -348,7 +333,7 @@ class ControlsCard(QFrame):
             "QComboBox#FieldCombo { background: transparent; border: none; padding: 8px 24px 8px 4px;"
             " color: #f4f7fb; font-size: 11px; }"
         )
-        for key, (w, h) in RESOLUTION_PRESETS.items():
+        for w, h in RESOLUTION_PRESETS.values():
             self.cmb_res.addItem(f"{w} × {h}", (w, h))
         self.cmb_res.currentIndexChanged.connect(self._on_res_changed)
         res_lay.addWidget(self.cmb_res, stretch=1)
@@ -493,10 +478,10 @@ class ControlsCard(QFrame):
         self.sw_mirror.toggled.connect(self._on_mirror_toggled)
         lay.addWidget(self._row_with_switch("Mirror horizontally", self.sw_mirror))
         self.sw_privacy_blur = ToggleSwitch(False)
-        self.sw_privacy_blur.toggled.connect(self._on_privacy_toggled)
+        self.sw_privacy_blur.toggled.connect(
+            lambda checked: self._on_flag_toggled("privacy_blur", checked)
+        )
         lay.addWidget(self._row_with_switch("Privacy blur", self.sw_privacy_blur))
-        self.sw_hud_output = ToggleSwitch(False)
-        lay.addWidget(self._row_with_switch("Show HUD in output", self.sw_hud_output))
 
         reset_btn = _row_button("refresh", "Reset camera controls")
         reset_btn.clicked.connect(lambda: self._patch(dict(RESET_CAMERA_PATCH)))
@@ -591,7 +576,7 @@ class ControlsCard(QFrame):
         self.advanced_panel.hide()
         lay.addWidget(self.advanced_panel)
 
-        hint = QLabel("Controls change the virtual camera output live. Esc closes.")
+        hint = QLabel("Controls change the virtual camera output live.")
         hint.setObjectName("Hint")
         hint.setWordWrap(True)
         lay.addWidget(hint)
@@ -691,47 +676,23 @@ class ControlsCard(QFrame):
             lay.addWidget(widget)
 
         lay.addWidget(section_label("DETAIL"))
-        self.sw_denoise = ToggleSwitch(True)
-        self.sw_denoise.toggled.connect(self._on_denoise_toggled)
+        self.sw_denoise = ToggleSwitch(False)
+        self.sw_denoise.toggled.connect(
+            lambda checked: self._on_flag_toggled("denoise", checked)
+        )
         lay.addWidget(self._row_with_switch("Denoise", self.sw_denoise))
         self.sw_auto_wb = ToggleSwitch(True)
         self.sw_auto_wb.toggled.connect(self._on_auto_wb_toggled)
         lay.addWidget(self._row_with_switch("Auto white balance", self.sw_auto_wb))
-        self.sw_apply_recordings = ToggleSwitch(True)
-        self.sw_apply_recordings.toggled.connect(self._on_apply_recordings_toggled)
-        lay.addWidget(
-            self._row_with_switch("Apply to recordings", self.sw_apply_recordings)
-        )
 
         reset_btn = _row_button("refresh", "Reset image controls")
         reset_btn.clicked.connect(lambda: self._patch(dict(RESET_IMAGE_PATCH)))
         lay.addWidget(reset_btn)
 
-        hint = QLabel(
-            "Image controls change the virtual camera output after capture. Esc closes."
-        )
+        hint = QLabel("Image controls change the virtual camera output after capture.")
         hint.setObjectName("Hint")
         hint.setWordWrap(True)
         lay.addWidget(hint)
-
-        lut = QFrame()
-        lut.setObjectName("InnerCard")
-        lut_lay = QVBoxLayout(lut)
-        lut_lay.setContentsMargins(14, 12, 14, 12)
-        lut_lay.setSpacing(4)
-        lut_title = QLabel("Look-up table")
-        lut_title.setObjectName("Strong")
-        lut_sub = QLabel("None · Import a .cube file")
-        lut_sub.setStyleSheet("color: #aab4c4; font-size: 9px;")
-        self.btn_import_lut = QPushButton("Import LUT")
-        self.btn_import_lut.setObjectName("LinkButton")
-        self.btn_import_lut.setCursor(Qt.PointingHandCursor)
-        self.btn_import_lut.clicked.connect(self._import_lut)
-        lut_lay.addWidget(lut_title)
-        lut_lay.addWidget(lut_sub)
-        lut_lay.addWidget(self.btn_import_lut, alignment=Qt.AlignLeft)
-        self.lut_sub = lut_sub
-        lay.addWidget(lut)
         lay.addStretch()
         return page
 
@@ -745,19 +706,21 @@ class ControlsCard(QFrame):
         lay.setSpacing(9)
 
         lay.addWidget(section_label("OVERLAYS"))
-        self.sw_timestamp = ToggleSwitch(True, compact=True)
-        self.sw_logo = ToggleSwitch(True, compact=True)
-        self.sw_border = ToggleSwitch(True, compact=True)
+        self.sw_timestamp = ToggleSwitch(False, compact=True)
+        self.sw_logo = ToggleSwitch(False, compact=True)
+        self.sw_border = ToggleSwitch(False, compact=True)
         self.sw_lower = ToggleSwitch(False, compact=True)
         self.sw_privacy = ToggleSwitch(False, compact=True)
-        for switch in (
-            self.sw_timestamp,
-            self.sw_logo,
-            self.sw_border,
-            self.sw_lower,
-            self.sw_privacy,
+        for switch, key in (
+            (self.sw_timestamp, "overlay_timestamp"),
+            (self.sw_logo, "overlay_logo"),
+            (self.sw_border, "overlay_frame_border"),
+            (self.sw_lower, "overlay_lower_third"),
+            (self.sw_privacy, "privacy_blur"),
         ):
-            switch.toggled.connect(lambda _v: self._emit_ui_flags())
+            switch.toggled.connect(
+                lambda checked, k=key: self._on_flag_toggled(k, checked)
+            )
         lay.addWidget(self._overlay_row("Timestamp", self.sw_timestamp))
         lay.addWidget(self._overlay_row("Logo", self.sw_logo))
         lay.addWidget(self._overlay_row("Frame border", self.sw_border))
@@ -798,7 +761,7 @@ class ControlsCard(QFrame):
         pos_text.setSpacing(3)
         self.lbl_anchor_name = QLabel("Top right")
         self.lbl_anchor_name.setObjectName("Strong")
-        self.lbl_anchor_sub = QLabel("9 anchors, 16px safe margin")
+        self.lbl_anchor_sub = QLabel("9 anchors · margin 2.5% of short side (min 10px)")
         self.lbl_anchor_sub.setStyleSheet("color: #aab4c4; font-size: 9px;")
         pos_text.addWidget(self.lbl_anchor_name)
         pos_text.addWidget(self.lbl_anchor_sub)
@@ -937,9 +900,10 @@ class ControlsCard(QFrame):
             return
         self._patch({"flip_h": checked})
 
-    def _on_privacy_toggled(self, checked: bool) -> None:
-        self.privacy_blur_enabled = checked
-        self._emit_ui_flags()
+    def _on_flag_toggled(self, key: str, checked: bool) -> None:
+        if self._top_updating or self._is_syncing():
+            return
+        self._patch({key: checked})
 
     def _toggle_advanced(self) -> None:
         visible = not self.advanced_panel.isVisible()
@@ -984,31 +948,10 @@ class ControlsCard(QFrame):
         elif key == "mono":
             self._patch({"grayscale": True})
 
-    def _on_denoise_toggled(self, checked: bool) -> None:
-        if self._top_updating:
-            return
-        self.denoise_enabled = checked
-        self._emit_ui_flags()
-
     def _on_auto_wb_toggled(self, checked: bool) -> None:
         if self._top_updating:
             return
         self._patch({"balance_mode": "hardware_auto" if checked else "manual"})
-        self._emit_ui_flags()
-
-    def _on_apply_recordings_toggled(self, checked: bool) -> None:
-        if self._top_updating:
-            return
-        self.apply_to_recordings_enabled = checked
-        self._emit_ui_flags()
-
-    def _import_lut(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(
-            self, "Import LUT", "", "Cube LUT (*.cube)"
-        )
-        if path:
-            name = path.replace("\\", "/").rsplit("/", 1)[-1]
-            self.lut_sub.setText(f"{name} · Loaded")
 
     def _on_anchor_clicked(self, position: str) -> None:
         if self._is_syncing():
@@ -1020,7 +963,7 @@ class ControlsCard(QFrame):
 
     def _on_add_overlay(self) -> None:
         if not self.txt_overlay.text().strip():
-            self.txt_overlay.setText("Studio A")
+            self.txt_overlay.setText("LKam")
         self.txt_overlay.setFocus()
 
 
@@ -1060,10 +1003,14 @@ def sync_from_settings(
     card.btn_rotate.setToolTip(f"Rotate 90° · current {s.rotation}°")
     card.btn_gray.setChecked(s.grayscale)
     card.sw_mirror.setChecked(s.flip_h)
-    card.sw_privacy_blur.setChecked(card.privacy_blur_enabled)
-    card.sw_denoise.setChecked(card.denoise_enabled)
+    card.sw_privacy_blur.setChecked(s.privacy_blur)
+    card.sw_privacy.setChecked(s.privacy_blur)
+    card.sw_denoise.setChecked(s.denoise)
+    card.sw_timestamp.setChecked(s.overlay_timestamp)
+    card.sw_logo.setChecked(s.overlay_logo)
+    card.sw_border.setChecked(s.overlay_frame_border)
+    card.sw_lower.setChecked(s.overlay_lower_third)
     card.sw_auto_wb.setChecked(s.balance_mode == "hardware_auto")
-    card.sw_apply_recordings.setChecked(card.apply_to_recordings_enabled)
 
     # Exposure / balance / focus modes
     def _select_mode(combo: IconCombo, mode: str) -> None:
@@ -1121,11 +1068,11 @@ def sync_from_settings(
     )
 
     card.bright_widget.set_value(s.brightness)
-    card.contrast_widget.set_value(int(round(s.contrast * 100)))
-    card.sat_widget.set_value(int(round(s.saturation * 100)))
-    card.sharp_widget.set_value(int(round(s.sharpness * 100)))
-    card.zoom_pan_x_widget.set_value(int(round(s.zoom_x * 100)))
-    card.zoom_pan_y_widget.set_value(int(round(s.zoom_y * 100)))
+    card.contrast_widget.set_value(round(s.contrast * 100))
+    card.sat_widget.set_value(round(s.saturation * 100))
+    card.sharp_widget.set_value(round(s.sharpness * 100))
+    card.zoom_pan_x_widget.set_value(round(s.zoom_x * 100))
+    card.zoom_pan_y_widget.set_value(round(s.zoom_y * 100))
 
     if s.grayscale:
         card.preset_buttons["mono"].setChecked(True)

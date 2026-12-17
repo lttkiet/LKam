@@ -6,6 +6,7 @@ custom media source DLL (no OBS / Unity Capture / pyvirtualcam dependency).
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import os
 import struct
@@ -27,6 +28,14 @@ VCAM_HEIGHT = 720
 VCAM_FPS = 30
 PIPE_NAME = r"\\.\pipe\lkam_vcam_frames"
 PIPE_HEADER = struct.pack("<IIII", VCAM_WIDTH, VCAM_HEIGHT, VCAM_FPS, 0)
+_DRIVER_ERRORS: tuple[type[Exception], ...] = (
+    AttributeError,
+    OSError,
+    RuntimeError,
+    TypeError,
+    ValueError,
+    ctypes.ArgumentError,
+)
 VALID_INSTALL_HINT = (
     "Native LKam virtual camera is not installed. "
     "Run native\\windows\\install_vcam.bat as administrator once, then restart LKam."
@@ -296,10 +305,8 @@ class WindowsNativeVirtualCamera:
 
     def _stop_dll_camera(self) -> None:
         if self._dll is not None:
-            try:
+            with contextlib.suppress(_DRIVER_ERRORS):
                 self._dll.LkamVCamStop()
-            except Exception:
-                pass
             self._dll = None
 
     def _close_handles(self) -> None:
@@ -322,7 +329,7 @@ class WindowsNativeVirtualCamera:
             return
         try:
             self._load_and_start_camera()
-        except Exception as exc:
+        except _DRIVER_ERRORS as exc:
             self._stop_dll_camera()
             self._init_error = exc
             self._init_event.set()
@@ -586,10 +593,8 @@ class LinuxV4L2VirtualCamera:
             except OSError:
                 pass
             for mapping in self._buffers:
-                try:
+                with contextlib.suppress(OSError, ValueError, BufferError):
                     mapping.close()
-                except Exception:
-                    pass
             self._buffers.clear()
             try:
                 os.close(self._fd)

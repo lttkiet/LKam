@@ -13,14 +13,19 @@ Turn any connected camera into a cross-platform virtual webcam on **Linux** and 
 - **Native Android App (`android/`)**:
   - Uses Android `Camera2` + hardware `MediaCodec` (`video/avc`) streaming Annex-B H.264 over TCP (`:9000`) or Bluetooth RFCOMM (`ch 4`).
   - Supports **USB (`127.0.0.1` via `adb reverse`)**, **Wi-Fi (UDP auto-discovery + mutual confirmation, approved phones only)**, and **Bluetooth Fast Mode (`360p`, `650 kbps` CBR)**.
-  - Minimal phone UI: transport selector, **Screen Off** toggle (keeps streaming active and blacks out the display; tap to wake), and Details.
+  - Three-tab phone UI: **Share**, **Devices**, and **Details**. The Share tab shows a linked-desktop card, stream quality selector, camera permission flow, and live session overlay; Devices lists desktops on the network with a Wi-Fi pairing sheet verified by the desktop; Details shows live transport and encoder telemetry.
+  - **Screen Off** mode dims the display into a session status view while streaming continues; tap to wake.
   - Camera choice, resolution, torch, and image controls are driven from the desktop host over the control channel; streaming starts and stops from the desktop app.
 - **Native Desktop App (`PySide6`)**:
+  - Redesigned dark dashboard with sidebar navigation, top action bar, quick-control chips, recording and virtual-camera cards, live preview HUD, and scrollable source/telemetry rails.
   - **Any camera source**: choose the Android phone app, auto-detected local/USB cameras, or a custom camera index/device path/stream URL (e.g. `/dev/video0` or `rtsp://...`).
-  - Fixed live video preview with **drag-to-pan** and **scroll-wheel zoom**, plus independently scrollable controls.
-  - Middle processing layer in OpenCV: **Brightness, Contrast, Saturation, Digital Zoom + Pan X/Y, Sharpness, Grayscale, Flip H/V, Rotate, Framing (Fit letterbox / Fill crop), and text overlays with position and `{time}` substitution**.
+  - Fixed live video preview with **drag-to-pan** and **scroll-wheel zoom**, snapshot/record/fullscreen actions, and optional grid and safe-area overlays.
+  - Right-rail controls split into **Camera**, **Image**, and **Overlay** tabs, including exposure, white balance, and focus modes (hardware auto, software auto, or manual) with face-priority software focus.
+  - Middle processing layer in OpenCV: **Brightness, Contrast, Saturation, Digital Zoom + Pan X/Y, Sharpness, Grayscale, Flip H/V, Rotate, Framing (Fit letterbox / Fill crop), and text overlays with 9 anchor positions, adjustable opacity, and `{time}` substitution**.
+  - **Settings overlay** with General, Capture, Virtual camera, Overlays, Devices, Privacy, and About pages; General defaults apply immediately to the current session, and Devices shows the phone pairing code flow verified over UDP.
   - **Built-in Virtual Webcam Output**: native Media Foundation virtual camera (`MFCreateVirtualCamera` + custom media source DLL) on Windows 11; direct V4L2 YUYV output on Linux `v4l2loopback`.
   - **Snapshot & Recording**: Save `.jpg` snapshots and `.mp4` video recordings to `~/Videos/LKam`.
+  - Keyboard shortcuts: `P` start/stop streaming, `S` snapshot, `R` record, `Esc` leave fullscreen or close advanced controls.
 
 > **Bluetooth note:** the desktop RFCOMM listener uses Python's `AF_BLUETOOTH` socket API, which is available on Linux only (Windows Python does not support it). The PC must expose an SPP/RFCOMM service on channel 4 (for example via BlueZ `sdptool`, possibly requiring root permissions) and be paired with the phone.
 
@@ -36,12 +41,12 @@ uv pip install -r requirements.txt
 ### 2. Virtual Camera Output
 
 - **Windows 11 (build 22000+) — built-in native virtual camera**:
-  Build the custom Media Foundation media source DLL once, then run the installer as Administrator once (writes HKLM COM registration and copies the DLL to `C:\ProgramData\LKam`):
+  Build the custom Media Foundation media source DLL once, then run the installer once (it requests UAC elevation automatically, writes HKLM COM registration, and copies the DLL to `C:\ProgramData\LKam`):
   ```bat
   native\windows\build_vcam.bat
   native\windows\install_vcam.bat
   ```
-  Requires Visual Studio C++ build tools. The camera appears as **LKam Virtual Camera** in Windows apps. Uninstall with `native\windows\uninstall_vcam.bat` as Administrator.
+  Requires Visual Studio C++ build tools. The camera appears as **LKam Virtual Camera** in Windows apps. Uninstall with `native\windows\uninstall_vcam.bat`, which also requests elevation automatically.
 - **Linux (`v4l2loopback` device)**:
   ```bash
   # Ubuntu / Debian
@@ -85,7 +90,7 @@ Run the app through the stdlib-only reloader; it restarts whenever `run.py` or a
 uv run python dev.py --no-vcam --camera 0
 ```
 
-Pass the same flags you would pass to `run.py`. Saving a file restarts the whole app, so in-app state resets. For breakpoints, launch `run.py` directly from your IDE's Python debugger (in VS Code, use the Python Debugger extension with `program` set to `run.py`).
+Pass the same flags you would pass to `run.py`. The reloader prefers the project `.venv` interpreter (`Scripts\python.exe` on Windows, `bin/python` elsewhere); set `LKAM_PYTHON` to override it. Saving a file restarts the whole app, so in-app state resets. For breakpoints, launch `run.py` directly from your IDE's Python debugger (in VS Code, use the Python Debugger extension with `program` set to `run.py`).
 
 ## Building the Desktop Executable
 
@@ -101,5 +106,5 @@ The executable is written to `dist/` (`lkam` on Linux, `lkam.exe` on Windows).
 ## Running Tests
 
 ```bash
-python3 -m unittest discover -s tests -v
+uv run python -m unittest discover -s tests -v
 ```

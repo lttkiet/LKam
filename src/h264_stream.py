@@ -12,7 +12,8 @@ from __future__ import annotations
 import socket
 import threading
 import time
-from typing import Callable
+from collections.abc import Callable
+from typing import Any
 
 try:
     import av  # type: ignore
@@ -102,7 +103,7 @@ class H264Stream:
             while not self.stop_event.is_set():
                 try:
                     data = self.conn.recv(65536)
-                except socket.timeout:
+                except TimeoutError:
                     if time.monotonic() - last_data > self.idle_timeout:
                         break
                     continue

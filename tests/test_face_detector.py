@@ -44,9 +44,11 @@ class TestFaceDetector(unittest.TestCase):
             self.assertTrue(detector_module.face_detection_available())
 
     def test_detector_requires_gpu(self):
-        with mock.patch.object(detector_module, "gpu_face_backend", return_value=None):
-            with self.assertRaises(RuntimeError):
-                detector_module.ScrfdFaceDetector()
+        with (
+            mock.patch.object(detector_module, "gpu_face_backend", return_value=None),
+            self.assertRaises(RuntimeError),
+        ):
+            detector_module.ScrfdFaceDetector()
 
 
 if __name__ == "__main__":

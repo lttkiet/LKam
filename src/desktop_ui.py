@@ -23,4 +23,4 @@ from src.ui.main_window import MainWindow
 from src.ui.preview import PreviewLabel
 from src.ui.styles import DARK_STYLE
 
-__all__ = ["MainWindow", "PreviewLabel", "DARK_STYLE", "run_desktop_app"]
+__all__ = ["DARK_STYLE", "MainWindow", "PreviewLabel", "run_desktop_app"]
