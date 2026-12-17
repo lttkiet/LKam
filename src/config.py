@@ -25,8 +25,13 @@ VALID_FRAMINGS: tuple[str, ...] = (
 )
 VALID_OVERLAY_POSITIONS: tuple[str, ...] = (
     "top-left",
+    "top-center",
     "top-right",
+    "middle-left",
+    "center",
+    "middle-right",
     "bottom-left",
+    "bottom-center",
     "bottom-right",
 )
 RESOLUTION_PRESETS: dict[str, tuple[int, int]] = {
@@ -79,6 +84,7 @@ class StreamSettings:
     framing: str = "fit"
     overlay_text: str = ""
     overlay_position: str = "bottom-left"
+    overlay_opacity: int = 80
     exposure_mode: str = "hardware_auto"
     exposure_value: int = 50
     balance_mode: str = "hardware_auto"
@@ -153,6 +159,8 @@ class StreamSettings:
             and patch["overlay_position"] in VALID_OVERLAY_POSITIONS
         ):
             self.overlay_position = patch["overlay_position"]
+        if "overlay_opacity" in patch and isinstance(patch["overlay_opacity"], int):
+            self.overlay_opacity = max(0, min(100, patch["overlay_opacity"]))
         if "exposure_mode" in patch and patch["exposure_mode"] in VALID_FEATURE_MODES:
             self.exposure_mode = patch["exposure_mode"]
         if "exposure_value" in patch and isinstance(patch["exposure_value"], int):

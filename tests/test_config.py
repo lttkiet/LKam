@@ -69,6 +69,9 @@ class TestConfig(unittest.TestCase):
         self.assertEqual(updated["balance_temperature"], 6200)
         self.assertEqual(updated["focus_value"], 25)
         self.assertEqual(updated["focus_target"], "center")
+        anchored = s.update({"overlay_position": "center", "overlay_opacity": 40})
+        self.assertEqual(anchored["overlay_position"], "center")
+        self.assertEqual(anchored["overlay_opacity"], 40)
         s.update(
             {
                 "exposure_mode": "invalid",
@@ -93,7 +96,7 @@ class TestConfig(unittest.TestCase):
                 "facing": "sideways",
                 "fps": 200,
                 "framing": "squish",
-                "overlay_position": "center",
+                "overlay_position": "diagonal",
             }
         )
         self.assertEqual(s.width, 854)

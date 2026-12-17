@@ -1,10 +1,15 @@
 @echo off
 setlocal
 net session >nul 2>&1
+if not errorlevel 1 goto :elevated
+echo Requesting administrator privileges...
+powershell -NoProfile -ExecutionPolicy Bypass -Command "try { $p = Start-Process -FilePath '%~f0' -Verb RunAs -Wait -PassThru; exit $p.ExitCode } catch { exit 1 }"
 if errorlevel 1 (
-  echo Please run this script as Administrator.
+  echo Elevation failed or was cancelled.
   exit /b 1
 )
+exit /b 0
+:elevated
 set "ROOT=%~dp0"
 set "SOURCE=%ROOT%build\Release\lkam_vcam_source.dll"
 if not exist "%SOURCE%" (

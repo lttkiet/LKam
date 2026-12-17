@@ -1,8 +1,8 @@
-"""Connect phone card: ADB USB tunnel + discovered Wi-Fi phones."""
+"""Connect phone panel for the Sources view."""
 
 from __future__ import annotations
 
-from typing import Any, Callable
+from typing import Callable
 
 from PySide6.QtWidgets import (
     QHBoxLayout,
@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .widgets import card_frame
+from .widgets import Icon, section_label
 
 AdbConnect = Callable[[], None]
 AdbRefresh = Callable[[], None]
@@ -21,7 +21,7 @@ ConfirmWifi = Callable[[str], None]
 
 
 class ConnectCard(QFrame):
-    """``Connect Phone`` card: ADB USB reverse tunnel and Wi-Fi phone invites."""
+    """ADB USB reverse tunnel controls plus discovered Wi-Fi phone invites."""
 
     def __init__(
         self,
@@ -31,22 +31,23 @@ class ConnectCard(QFrame):
     ) -> None:
         super().__init__()
         self.setObjectName("Card")
+        self.setStyleSheet("QFrame#Card { background: transparent; border: none; }")
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(14, 14, 14, 14)
-        lay.setSpacing(8)
+        lay.setContentsMargins(20, 12, 20, 12)
+        lay.setSpacing(10)
 
-        title = QLabel("Connect Phone")
-        title.setObjectName("SectionTitle")
-        lay.addWidget(title)
+        lay.addWidget(section_label("ANDROID APP"))
 
-        adb_row = QHBoxLayout()
+        row = QHBoxLayout()
+        row.setSpacing(8)
         self.btn_adb_connect = QPushButton("Connect USB")
+        self.btn_adb_connect.setObjectName("Primary")
         self.btn_adb_connect.clicked.connect(on_adb_connect)
         self.btn_adb_refresh = QPushButton("Refresh")
         self.btn_adb_refresh.clicked.connect(on_adb_refresh)
-        adb_row.addWidget(self.btn_adb_connect)
-        adb_row.addWidget(self.btn_adb_refresh)
-        lay.addLayout(adb_row)
+        row.addWidget(self.btn_adb_connect, stretch=1)
+        row.addWidget(self.btn_adb_refresh)
+        lay.addLayout(row)
 
         self.lbl_adb_devices = QLabel("Checking ADB devices...")
         self.lbl_adb_devices.setObjectName("Muted")
@@ -54,9 +55,8 @@ class ConnectCard(QFrame):
         lay.addWidget(self.lbl_adb_devices)
 
         self.wifi_phones_box = QVBoxLayout()
+        self.wifi_phones_box.setSpacing(6)
         lay.addLayout(self.wifi_phones_box)
-
-    # -- data helpers ------------------------------------------------------
 
     def set_adb_devices_text(self, text: str) -> None:
         self.lbl_adb_devices.setText(text)
@@ -70,7 +70,6 @@ class ConnectCard(QFrame):
         on_confirm: ConfirmWifi,
         current_ips: list[str],
     ) -> list[str]:
-        """Rebuild the discovered-Wi-Fi-phone rows; return the new ip list."""
         ips = [f"{p['ip']}:{p.get('approved')}" for p in phones]
         if ips == current_ips:
             return current_ips

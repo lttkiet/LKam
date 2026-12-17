@@ -70,6 +70,17 @@ class TestVirtualCameraPipe(unittest.TestCase):
             finally:
                 camera.close()
 
+    def test_failed_start_stops_dll(self):
+        fake_dll = mock.MagicMock()
+        fake_dll.LkamVCamStart.return_value = -2147467259
+        with (
+            mock.patch.object(vc, "_find_vcam_dll", return_value=mock.MagicMock()),
+            mock.patch.object(vc.ctypes, "WinDLL", return_value=fake_dll),
+            self.assertRaises(vc.VirtualCameraError),
+        ):
+            vc.WindowsNativeVirtualCamera(640, 480, 30)
+        fake_dll.LkamVCamStop.assert_called_once_with()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -290,7 +290,6 @@ class WindowsNativeVirtualCamera:
         hr = start(self.device)
         if hr < 0:
             code = hr & 0xFFFFFFFF
-            self._dll = None
             raise VirtualCameraError(
                 f"Failed to start native virtual camera (HRESULT 0x{code:08X}). {VALID_INSTALL_HINT}"
             )
@@ -324,6 +323,7 @@ class WindowsNativeVirtualCamera:
         try:
             self._load_and_start_camera()
         except Exception as exc:
+            self._stop_dll_camera()
             self._init_error = exc
             self._init_event.set()
             return

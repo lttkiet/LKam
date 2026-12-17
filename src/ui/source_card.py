@@ -1,11 +1,11 @@
-"""Video source card: phone / local camera / custom source selection."""
+"""Video source picker for the Sources panel."""
 
 from __future__ import annotations
 
 from typing import Any, Callable
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QComboBox,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
-from .widgets import card_frame
+from .widgets import Icon, IconCombo, IconButton, inner_card, section_label
 
 SourceChanged = Callable[[int], None]
 Refresh = Callable[[], None]
@@ -22,7 +22,7 @@ CustomEdited = Callable[[], None]
 
 
 class SourceCard(QFrame):
-    """``Video Source`` card: choose Phone, a local camera, or a custom URL."""
+    """Choose Phone, a local camera, or a custom URL/device."""
 
     def __init__(
         self,
@@ -32,24 +32,26 @@ class SourceCard(QFrame):
     ) -> None:
         super().__init__()
         self.setObjectName("Card")
+        self.setStyleSheet("QFrame#Card { background: transparent; border: none; }")
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(14, 14, 14, 14)
-        lay.setSpacing(8)
+        lay.setContentsMargins(20, 18, 20, 8)
+        lay.setSpacing(10)
 
-        title = QLabel("Video Source")
-        title.setObjectName("SectionTitle")
-        lay.addWidget(title)
+        title_row = QHBoxLayout()
+        title_row.setSpacing(8)
+        title_row.addWidget(section_label("SOURCE"))
+        title_row.addStretch()
+        self.btn_source_refresh = IconButton("refresh", 24, 14, "#aab4c4")
+        self.btn_source_refresh.setToolTip("Refresh cameras")
+        self.btn_source_refresh.clicked.connect(on_refresh)
+        title_row.addWidget(self.btn_source_refresh)
+        lay.addLayout(title_row)
 
-        row = QHBoxLayout()
-        self.cmb_source = QComboBox()
+        self.cmb_source = IconCombo()
         self.cmb_source.addItem("Phone (Android app)", {"type": "phone"})
         self.cmb_source.addItem("Custom camera / URL", {"type": "custom"})
         self.cmb_source.currentIndexChanged.connect(on_source_changed)
-        self.btn_source_refresh = QPushButton("Refresh")
-        self.btn_source_refresh.clicked.connect(on_refresh)
-        row.addWidget(self.cmb_source, stretch=1)
-        row.addWidget(self.btn_source_refresh)
-        lay.addLayout(row)
+        lay.addWidget(self.cmb_source)
 
         self.txt_custom_source = QLineEdit()
         self.txt_custom_source.setPlaceholderText("Camera index, device path, or URL")
@@ -59,15 +61,12 @@ class SourceCard(QFrame):
         lay.addWidget(self.txt_custom_source)
 
         self.lbl_source_info = QLabel("")
-        self.lbl_source_info.setObjectName("Muted")
+        self.lbl_source_info.setObjectName("Hint")
         self.lbl_source_info.setWordWrap(True)
         self.lbl_source_info.hide()
         lay.addWidget(self.lbl_source_info)
 
-    # -- data helpers ------------------------------------------------------
-
     def set_items(self, items: list[tuple[str, dict]]) -> None:
-        """Replace the combo contents with ``[(label, data), ...]``."""
         self.cmb_source.clear()
         for label, data in items:
             self.cmb_source.addItem(label, data)
@@ -87,7 +86,9 @@ class SourceCard(QFrame):
 
     def set_source_info(self, text: str = "", error: bool = False) -> None:
         if text:
-            self.lbl_source_info.setStyleSheet("color: #fca5a5;" if error else "")
+            self.lbl_source_info.setStyleSheet(
+                "color: #ffb3ba;" if error else "color: #aab4c4;"
+            )
             self.lbl_source_info.setText(text)
             self.lbl_source_info.setVisible(True)
         else:

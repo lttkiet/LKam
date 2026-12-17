@@ -100,7 +100,8 @@ class FramePipeline:
             self._face_box_norm = None
             self._face_box_seen_at = 0.0
             self._face_detect_counter = 0
-            self.active_focus_target = "center"
+            with self._lock:
+                self.active_focus_target = "center"
             self._work_face_box = None
             self.latest_face_box = None
 
@@ -275,7 +276,9 @@ class FramePipeline:
                 face_box = None
                 if s.focus_target == "face":
                     face_box = self._update_focus_face(work, now)
-                self.active_focus_target = "face" if face_box is not None else "center"
+                active_target = "face" if face_box is not None else "center"
+                with self._lock:
+                    self.active_focus_target = active_target
                 self._work_face_box = face_box
                 score = self._focus_sharpness(work, face_box)
                 command = self._focus_controller.update(score, now)
@@ -311,8 +314,9 @@ class FramePipeline:
             self._vcam_failed_spec = None
             return
         if VirtualCamera is None:
-            self.vcam_active = False
-            self.vcam_error = "virtual camera backend is unavailable"
+            with self._lock:
+                self.vcam_active = False
+                self.vcam_error = "virtual camera backend is unavailable"
             return
 
         target_spec = self._effective_vcam_spec(width, height, fps)
@@ -334,31 +338,37 @@ class FramePipeline:
             kwargs["device"] = self.config.vcam_device
 
         try:
-            self._vcam = VirtualCamera(**kwargs)
-            self._vcam_size = target_spec
-            self._vcam_failed_spec = None
-            self._vcam_retry_at = 0.0
-            self.vcam_active = True
-            self.vcam_device_name = getattr(self._vcam, "device", "Virtual Camera")
-            self.vcam_error = ""
+            vcam = VirtualCamera(**kwargs)
         except Exception as exc:  # pragma: no cover - depends on OS virtual cam driver
             self._vcam = None
             self._vcam_size = None
-            self.vcam_active = False
-            self.vcam_device_name = ""
-            self.vcam_error = str(exc)
             self._vcam_failed_spec = target_spec
             self._vcam_retry_at = now + self.VCAM_RETRY_SECONDS
+            with self._lock:
+                self.vcam_active = False
+                self.vcam_device_name = ""
+                self.vcam_error = str(exc)
+            return
+        self._vcam = vcam
+        self._vcam_size = target_spec
+        self._vcam_failed_spec = None
+        self._vcam_retry_at = 0.0
+        with self._lock:
+            self.vcam_active = True
+            self.vcam_device_name = getattr(vcam, "device", "Virtual Camera")
+            self.vcam_error = ""
 
     def _close_vcam(self) -> None:
-        if self._vcam is not None:
+        vcam = self._vcam
+        if vcam is not None:
             try:
-                self._vcam.close()
+                vcam.close()
             except Exception:
                 pass
         self._vcam = None
         self._vcam_size = None
-        self.vcam_active = False
+        with self._lock:
+            self.vcam_active = False
 
     def _apply_transforms(self, frame_bgr: Any) -> Any:
         # Geometric transforms (rotation, flip, zoom/pan) come first, then
@@ -432,11 +442,25 @@ class FramePipeline:
             scale *= 0.9
         pos = self.settings.overlay_position
         top = pos.startswith("top")
+        bottom = pos.startswith("bottom")
         left = pos.endswith("left")
-        cursor_y = padding if top else h - padding - total_h
+        right = pos.endswith("right")
+        cursor_y = (
+            padding
+            if top
+            else (h - padding - total_h if bottom else (h - total_h) // 2)
+        )
+        opacity = (
+            max(0, min(100, int(getattr(self.settings, "overlay_opacity", 80)))) / 100.0
+        )
         mask = np.zeros((h, w), dtype=np.uint8)
         for line, ((line_w, line_h), baseline) in zip(lines, metrics):
-            x = padding if left else w - padding - line_w
+            if left:
+                x = padding
+            elif right:
+                x = w - padding - line_w
+            else:
+                x = (w - line_w) // 2
             y = cursor_y + line_h
             x = max(padding, min(w - padding - line_w, x))
             y = max(line_h, min(h - padding - baseline, y))
@@ -458,13 +482,15 @@ class FramePipeline:
             ]
         shadow_idx = shadow > 0
         if np.any(shadow_idx):
-            alpha = (shadow[shadow_idx].astype(np.float32) / 255.0 * 0.75)[:, None]
+            alpha = (shadow[shadow_idx].astype(np.float32) / 255.0 * 0.75 * opacity)[
+                :, None
+            ]
             frame_bgr[shadow_idx] = (
                 frame_bgr[shadow_idx].astype(np.float32) * (1.0 - alpha)
             ).astype(np.uint8)
         fill_idx = mask > 0
         if np.any(fill_idx):
-            alpha = (mask[fill_idx].astype(np.float32) / 255.0)[:, None]
+            alpha = (mask[fill_idx].astype(np.float32) / 255.0 * opacity)[:, None]
             frame_bgr[fill_idx] = (
                 frame_bgr[fill_idx].astype(np.float32) * (1.0 - alpha) + 255.0 * alpha
             ).astype(np.uint8)
@@ -505,8 +531,9 @@ class FramePipeline:
             try:
                 self._vcam.send(frame_bgr)
             except Exception as exc:
-                self.vcam_error = str(exc)
                 self._close_vcam()
+                with self._lock:
+                    self.vcam_error = str(exc)
                 self._vcam_failed_spec = self._effective_vcam_spec(
                     w, h, self.settings.fps
                 )
@@ -520,10 +547,9 @@ class FramePipeline:
         if self.is_recording and self._recorder is not None:
             self._recorder.write(frame_bgr, (w, h))
 
-        with self._lock:
-            self.latest_frame_bgr = frame_bgr
         if not encode_preview:
             with self._lock:
+                self.latest_frame_bgr = frame_bgr
                 self.latest_jpeg = None
             return b""
 
@@ -543,8 +569,8 @@ class FramePipeline:
             out_jpeg = source_jpeg or b""
 
         with self._lock:
-            if out_jpeg:
-                self.latest_jpeg = out_jpeg
+            self.latest_frame_bgr = frame_bgr
+            self.latest_jpeg = out_jpeg or None
         return out_jpeg
 
     def _has_image_adjustments(self) -> bool:

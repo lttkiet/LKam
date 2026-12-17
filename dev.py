@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 import time
@@ -28,9 +29,22 @@ def source_snapshot() -> dict[Path, int]:
     return snapshot
 
 
+def find_app_python() -> str:
+    override = os.environ.get("LKAM_PYTHON")
+    if override:
+        return override
+    for candidate in (
+        ROOT / ".venv" / "Scripts" / "python.exe",
+        ROOT / ".venv" / "bin" / "python",
+    ):
+        if candidate.is_file():
+            return str(candidate)
+    return sys.executable
+
+
 def start_app(args: list[str]) -> subprocess.Popen[bytes]:
     return subprocess.Popen(
-        [sys.executable, str(ROOT / "run.py"), *args],
+        [find_app_python(), str(ROOT / "run.py"), *args],
         cwd=ROOT,
     )
 

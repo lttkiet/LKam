@@ -870,6 +870,7 @@ extern "C" __declspec(dllexport) HRESULT __stdcall LkamVCamStart(LPCWSTR friendl
             return hr;
         }
     }
+    bool mfInitializedHere = false;
     if (!g_mfInitialized) {
         HRESULT hr = MFStartup(MF_VERSION);
         if (FAILED(hr)) {
@@ -881,7 +882,19 @@ extern "C" __declspec(dllexport) HRESULT __stdcall LkamVCamStart(LPCWSTR friendl
             return hr;
         }
         g_mfInitialized = true;
+        mfInitializedHere = true;
     }
+    auto rollback = [&]() {
+        if (mfInitializedHere) {
+            MFShutdown();
+            g_mfInitialized = false;
+        }
+        if (comInitializedHere) {
+            CoUninitialize();
+            g_comInitialized = false;
+            g_comThreadId = 0;
+        }
+    };
     wchar_t clsidString[64] = {};
     StringFromGUID2(CLSID_LKamVCam, clsidString, 64);
     ComPtr<IMFVirtualCamera> vcam;
@@ -894,9 +907,15 @@ extern "C" __declspec(dllexport) HRESULT __stdcall LkamVCamStart(LPCWSTR friendl
         nullptr,
         0,
         vcam.GetAddressOf());
-    if (FAILED(hr)) return hr;
+    if (FAILED(hr)) {
+        rollback();
+        return hr;
+    }
     hr = vcam->Start(nullptr);
-    if (FAILED(hr)) return hr;
+    if (FAILED(hr)) {
+        rollback();
+        return hr;
+    }
     g_vcam = vcam.Detach();
     return S_OK;
 }
